@@ -1,0 +1,31 @@
+name: fixly
+version: 0.1.0+1
+description: Fixly citizen and field employee Android mobile app — first implementation milestone.
+publish_to: none
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  camera: ^0.11.1
+  image_picker: ^1.1.2
+  permission_handler: ^11.3.1
+  geolocator: ^13.0.2
+  shared_preferences: ^2.3.3
+  path_provider: ^2.1.5
+  path: ^1.9.0
+  crypto: ^3.0.6
+  uuid: ^4.5.1
+
+  # Firebase is intentionally not wired in this first, local-testing milestone.
+  # See README and FIREBASE_INTEGRATION.md before connecting production authentication.
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

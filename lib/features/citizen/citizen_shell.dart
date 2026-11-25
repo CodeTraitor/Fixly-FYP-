@@ -1,0 +1,166 @@
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'dart:io';
+
+import '../../core/palette.dart';
+import '../../features/camera/camera_page.dart';
+import '../../features/camera/report_review_page.dart';
+import '../../features/reports/reports_page.dart';
+import '../../models/fixly_report.dart';
+import '../../models/fixly_user.dart';
+import '../../widgets/fixly_brand.dart';
+
+class CitizenShell extends StatefulWidget {
+  const CitizenShell({super.key, required this.user, required this.onLogout});
+  final FixlyUser user;
+  final Future<void> Function() onLogout;
+
+  @override
+  State<CitizenShell> createState() => _CitizenShellState();
+}
+
+class _CitizenShellState extends State<CitizenShell> {
+  int _tab = 0;
+  PermissionStatus? _cameraPermission;
+  bool _askedCamera = false;
+  int _refresh = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _requestInitialCameraPermission());
+  }
+
+  Future<void> _requestInitialCameraPermission() async {
+    if (_askedCamera || !mounted) return;
+    _askedCamera = true;
+    // Requested once upon entering the citizen dashboard, as specified.
+    final status = await Permission.camera.request();
+    if (!mounted) return;
+    setState(() => _cameraPermission = status);
+  }
+
+  Future<void> _capture() async {
+    final result = await Navigator.push<CapturedImage>(context,
+      MaterialPageRoute(builder: (pageContext) => CameraPage(
+        onCaptured:(capture) => Navigator.pop(pageContext, capture),
+      )));
+    if (!mounted || result == null) return;
+    await _review(result);
+  }
+
+  Future<void> _upload() async {
+    try {
+      final picked = await ImagePicker().pickImage(source: ImageSource.gallery,
+        maxWidth:1800,imageQuality:85);
+      if (!mounted || picked == null) return;
+      await _review(CapturedImage(File(picked.path),CaptureSource.gallery));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('Unable to select picture: $e')));
+    }
+  }
+
+  Future<void> _review(CapturedImage capture) async {
+    final report = await Navigator.push<FixlyReport>(context,
+      MaterialPageRoute(builder: (_) => ReportReviewPage(user:widget.user,capture:capture)));
+    if (!mounted || report == null) return;
+    setState(() { _refresh++; _tab = 1; });
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: SafeArea(child: IndexedStack(index:_tab,children:[
+      _home(),
+      ReportsPage(key:ValueKey(_refresh), user:widget.user),
+      _account(),
+    ])),
+    bottomNavigationBar: NavigationBar(selectedIndex:_tab,
+      onDestinationSelected:(i)=>setState(() => _tab=i),
+      destinations:const [
+        NavigationDestination(icon:Icon(Icons.home_outlined),selectedIcon:Icon(Icons.home_rounded),label:'Home'),
+        NavigationDestination(icon:Icon(Icons.assignment_outlined),selectedIcon:Icon(Icons.assignment_rounded),label:'Reports'),
+        NavigationDestination(icon:Icon(Icons.person_outline),selectedIcon:Icon(Icons.person_rounded),label:'Account'),
+      ]),
+  );
+
+  Widget _home() => ListView(padding:const EdgeInsets.fromLTRB(20,23,20,28),children:[
+    Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[
+      const FixlyBrand(),CircleAvatar(backgroundColor:const Color(0xFFE8F0FF),
+        child:Text(widget.user.name.isEmpty?'C':widget.user.name[0].toUpperCase(),
+          style:const TextStyle(color:FixlyColors.blue,fontWeight:FontWeight.w800))),
+    ]),
+    const SizedBox(height:25),
+    Container(padding:const EdgeInsets.all(23),
+      decoration:BoxDecoration(
+        gradient:const LinearGradient(begin:Alignment.topLeft,end:Alignment.bottomRight,
+          colors:[Color(0xFF123C94),Color(0xFF285FE8)]),
+        borderRadius:BorderRadius.circular(25)),
+      child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text('HELLO, ${widget.user.name.split(' ').first.toUpperCase()}',
+          style:const TextStyle(color:Color(0xFFD2E0FF),fontSize:11,letterSpacing:1.4,fontWeight:FontWeight.w800)),
+        const SizedBox(height:10),
+        const Text('Make your city better',
+          style:TextStyle(fontSize:29,fontWeight:FontWeight.w900,color:Colors.white,height:1.1,letterSpacing:-.7)),
+        const SizedBox(height:12),
+        const Text('Use your camera or an existing picture to capture a civic issue.',
+          style:TextStyle(color:Color(0xFFD9E6FF),height:1.5)),
+      ])),
+    const SizedBox(height:25),
+    const Text('Report an issue',style:TextStyle(fontWeight:FontWeight.w800,fontSize:20,color:FixlyColors.ink)),
+    const SizedBox(height:7),
+    const Text('Two simple ways to capture evidence.',style:TextStyle(color:FixlyColors.muted)),
+    const SizedBox(height:14),
+    Row(children:[
+      Expanded(child:InfoCard(icon:Icons.camera_alt_outlined,title:'Live camera',
+        subtitle:'Open a live camera preview.',onTap:_capture)),
+      const SizedBox(width:12),
+      Expanded(child:InfoCard(icon:Icons.photo_library_outlined,title:'Upload picture',
+        subtitle:'Choose a photo from gallery.',onTap:_upload)),
+    ]),
+    const SizedBox(height:18),
+    Card(child:Padding(padding:const EdgeInsets.all(18),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Row(children:[
+        const Icon(Icons.directions_car_filled_outlined,color:FixlyColors.blue),
+        const SizedBox(width:10),
+        const Expanded(child:Text('Autonomous dashcam',style:TextStyle(fontWeight:FontWeight.w800,fontSize:16))),
+        Container(padding:const EdgeInsets.symmetric(horizontal:9,vertical:5),
+          decoration:BoxDecoration(color:const Color(0xFFFFF1D9),borderRadius:BorderRadius.circular(20)),
+          child:const Text('AI integration pending',style:TextStyle(color:Color(0xFF946011),fontSize:10,fontWeight:FontWeight.w700))),
+      ]),
+      const SizedBox(height:10),
+      const Text('The final dashcam mode will detect and queue issues automatically while driving. This first Flutter milestone provides the real camera interface; autonomous AI is not yet active.',
+        style:TextStyle(color:FixlyColors.muted,fontSize:13,height:1.5)),
+      const SizedBox(height:13),
+      SizedBox(width:double.infinity,child:OutlinedButton.icon(onPressed:_capture,
+        icon:const Icon(Icons.videocam_outlined),label:const Text('Open camera preview'))),
+    ]))),
+    const SizedBox(height:16),
+    if (_cameraPermission != null && !_cameraPermission!.isGranted)
+      Card(child:Padding(padding:const EdgeInsets.all(14),child:Row(children:[
+        const Icon(Icons.camera_alt_outlined,color:FixlyColors.amber),
+        const SizedBox(width:12),
+        const Expanded(child:Text('Camera permission is off. You can use Upload picture or enable access in Android settings.',
+          style:TextStyle(fontSize:12,color:FixlyColors.ink))),
+        TextButton(onPressed:openAppSettings,child:const Text('Settings')),
+      ]))),
+    const SizedBox(height:16),
+    const Text('Your previous captures are kept in the Reports tab.',
+      style:TextStyle(color:FixlyColors.muted,fontSize:12.5)),
+  ]);
+
+  Widget _account() => ListView(padding:const EdgeInsets.all(24),children:[
+    const Text('Your account',style:TextStyle(fontSize:26,fontWeight:FontWeight.w800)),
+    const SizedBox(height:22),
+    Card(child:Padding(padding:const EdgeInsets.all(20),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Text(widget.user.name,style:const TextStyle(fontSize:19,fontWeight:FontWeight.w800)),
+      const SizedBox(height:5),Text(widget.user.email,style:const TextStyle(color:FixlyColors.muted)),
+      const SizedBox(height:12),const Chip(label:Text('Citizen account')),
+    ]))),
+    const SizedBox(height:18),
+    const Text('Development build: local account and locally stored reports only. No Firebase sync is connected yet.',
+      style:TextStyle(color:FixlyColors.muted)),
+    const SizedBox(height:16),
+    OutlinedButton.icon(onPressed:widget.onLogout,icon:const Icon(Icons.logout),label:const Text('Sign out')),
+  ]);
+}
