@@ -32,11 +32,14 @@ class _FixlyAppState extends State<FixlyApp> {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'Fixly — Make your city better',
+    title: 'Fixly',
     debugShowCheckedModeBanner: false,
     theme: fixlyTheme(),
     home: _showSplash
-      ? SplashScreen(onContinue: () => setState(() => _showSplash = false))
+      ? SplashScreen(
+          isLoggedIn: _user != null,
+          onContinue: () => setState(() => _showSplash = false),
+        )
       : _user == null
       ? AuthScreen(onAuthenticated: _authenticated)
       : _user!.role == FixlyRole.citizen

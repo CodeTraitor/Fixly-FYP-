@@ -50,6 +50,16 @@ class _CitizenShellState extends State<CitizenShell> {
     await _review(result);
   }
 
+  Future<void> _captureDashcam() async {
+    final result = await Navigator.push<CapturedImage>(context,
+      MaterialPageRoute(builder: (pageContext) => CameraPage(
+        isDashcamMode: true,
+        onCaptured:(capture) => Navigator.pop(pageContext, capture),
+      )));
+    if (!mounted || result == null) return;
+    await _review(result);
+  }
+
   Future<void> _upload() async {
     try {
       final picked = await ImagePicker().pickImage(source: ImageSource.gallery,
@@ -125,15 +135,15 @@ class _CitizenShellState extends State<CitizenShell> {
         const SizedBox(width:10),
         const Expanded(child:Text('Autonomous dashcam',style:TextStyle(fontWeight:FontWeight.w800,fontSize:16))),
         Container(padding:const EdgeInsets.symmetric(horizontal:9,vertical:5),
-          decoration:BoxDecoration(color:const Color(0xFFFFF1D9),borderRadius:BorderRadius.circular(20)),
-          child:const Text('AI integration pending',style:TextStyle(color:Color(0xFF946011),fontSize:10,fontWeight:FontWeight.w700))),
+          decoration:BoxDecoration(color:const Color(0xFFEDF3FF),borderRadius:BorderRadius.circular(20)),
+          child:const Text('Video mode ready',style:TextStyle(color:FixlyColors.blue,fontSize:10,fontWeight:FontWeight.w700))),
       ]),
       const SizedBox(height:10),
-      const Text('The final dashcam mode will detect and queue issues automatically while driving. This first Flutter milestone provides the real camera interface; autonomous AI is not yet active.',
+      const Text('Open camera preview in continuous live video recording mode. Automatic real-time civic issue detection will trigger reports in a future update.',
         style:TextStyle(color:FixlyColors.muted,fontSize:13,height:1.5)),
       const SizedBox(height:13),
-      SizedBox(width:double.infinity,child:OutlinedButton.icon(onPressed:_capture,
-        icon:const Icon(Icons.videocam_outlined),label:const Text('Open camera preview'))),
+      SizedBox(width:double.infinity,child:FilledButton.icon(onPressed:_captureDashcam,
+        icon:const Icon(Icons.videocam_outlined),label:const Text('Start video recording (Dashcam)'))),
     ]))),
     const SizedBox(height:16),
     if (_cameraPermission != null && !_cameraPermission!.isGranted)
