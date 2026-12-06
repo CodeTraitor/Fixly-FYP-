@@ -33,6 +33,19 @@ class _AuthScreenState extends State<AuthScreen> {
     super.dispose();
   }
 
+  String? _validatePassword(String? v) {
+    if (v == null || v.isEmpty) return 'Enter your password';
+    final hasMinLength = v.length >= 8;
+    final hasCapital = RegExp(r'[A-Z]').hasMatch(v);
+    final hasSmall = RegExp(r'[a-z]').hasMatch(v);
+    final hasNumber = RegExp(r'[0-9]').hasMatch(v);
+    final hasSpecial = RegExp(r'[^a-zA-Z0-9]').hasMatch(v);
+    if (!hasMinLength || !hasCapital || !hasSmall || !hasNumber || !hasSpecial) {
+      return 'Password must contain at least 1 capital letter, at least 1 small letter, at least 1 number, and at least 1 special character';
+    }
+    return null;
+  }
+
   Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _busy = true);
@@ -165,11 +178,16 @@ class _AuthScreenState extends State<AuthScreen> {
                 ? 'Enter a valid email address' : null),
             const SizedBox(height: 14),
             TextFormField(controller: _password, obscureText: _obscure,
-              decoration: InputDecoration(labelText: 'Password', prefixIcon: const Icon(Icons.lock_outline),
+              decoration: InputDecoration(
+                labelText: 'Password',
+                prefixIcon: const Icon(Icons.lock_outline),
+                helperText: _signUp ? 'Password must contain at least 1 capital letter, at least 1 small letter, at least 1 number, and at least 1 special character' : null,
+                helperMaxLines: 2,
                 suffixIcon: IconButton(tooltip: _obscure?'Show password':'Hide password',
                   icon: Icon(_obscure?Icons.visibility_outlined:Icons.visibility_off_outlined),
-                  onPressed: () => setState(() => _obscure = !_obscure))),
-              validator: (v) => (v?.length ?? 0) < 8 ? 'Use at least 8 characters' : null),
+                  onPressed: () => setState(() => _obscure = !_obscure)),
+              ),
+              validator: _validatePassword),
             if (_signUp) ...[
               const SizedBox(height: 14),
               TextFormField(controller: _confirmPassword, obscureText: _obscure,
@@ -180,7 +198,7 @@ class _AuthScreenState extends State<AuthScreen> {
                 validator: (v) {
                   if (v == null || v.isEmpty) return 'Confirm your password';
                   if (v != _password.text) return 'Passwords do not match';
-                  return null;
+                  return _validatePassword(v);
                 }),
             ],
             if (!_signUp)
