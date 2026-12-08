@@ -41,7 +41,7 @@ class _AuthScreenState extends State<AuthScreen> {
     final hasNumber = RegExp(r'[0-9]').hasMatch(v);
     final hasSpecial = RegExp(r'[^a-zA-Z0-9]').hasMatch(v);
     if (!hasMinLength || !hasCapital || !hasSmall || !hasNumber || !hasSpecial) {
-      return 'Password must contain at least 1 capital letter, at least 1 small letter, at least 1 number, and at least 1 special character';
+      return 'Password must contain 8 chars, 1 capital letter,\n1 small letter, 1 number, and 1 special character';
     }
     return null;
   }
@@ -181,7 +181,8 @@ class _AuthScreenState extends State<AuthScreen> {
               decoration: InputDecoration(
                 labelText: 'Password',
                 prefixIcon: const Icon(Icons.lock_outline),
-                helperText: _signUp ? 'Password must contain at least 1 capital letter, at least 1 small letter, at least 1 number, and at least 1 special character' : null,
+                errorMaxLines: 2,
+                helperText: _signUp ? 'Password must contain at least 8 characters, 1 capital letter,\n1 small letter, 1 number, and 1 special character' : null,
                 helperMaxLines: 2,
                 suffixIcon: IconButton(tooltip: _obscure?'Show password':'Hide password',
                   icon: Icon(_obscure?Icons.visibility_outlined:Icons.visibility_off_outlined),
@@ -191,10 +192,14 @@ class _AuthScreenState extends State<AuthScreen> {
             if (_signUp) ...[
               const SizedBox(height: 14),
               TextFormField(controller: _confirmPassword, obscureText: _obscure,
-                decoration: InputDecoration(labelText: 'Confirm password', prefixIcon: const Icon(Icons.lock_outline),
+                decoration: InputDecoration(
+                  labelText: 'Confirm password',
+                  prefixIcon: const Icon(Icons.lock_outline),
+                  errorMaxLines: 2,
                   suffixIcon: IconButton(tooltip: _obscure?'Show password':'Hide password',
                     icon: Icon(_obscure?Icons.visibility_outlined:Icons.visibility_off_outlined),
-                    onPressed: () => setState(() => _obscure = !_obscure))),
+                    onPressed: () => setState(() => _obscure = !_obscure)),
+                ),
                 validator: (v) {
                   if (v == null || v.isEmpty) return 'Confirm your password';
                   if (v != _password.text) return 'Passwords do not match';

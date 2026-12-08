@@ -14,6 +14,6 @@ void main() {
   testWidgets('Splash hides get started action when user is logged in', (tester) async {
     await tester.pumpWidget(MaterialApp(home: SplashScreen(isLoggedIn: true, onContinue: () {})));
     expect(find.text('Get started  →'), findsNothing);
-    await tester.pump(const Duration(milliseconds: 1300));
+    await tester.pump(const Duration(milliseconds: 2100));
   });
 }

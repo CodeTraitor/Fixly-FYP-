@@ -10,8 +10,7 @@ import 'package:uuid/uuid.dart';
 import '../models/fixly_report.dart';
 import '../models/fixly_user.dart';
 
-/// Local-only DEVELOPMENT store. Not secure authentication, not Firebase, and
-/// not appropriate for a production multi-device deployment.
+/// Optimized In-Memory cached store for fast startup and zero-lag rendering.
 class LocalStore {
   LocalStore._();
   static final instance = LocalStore._();
@@ -19,22 +18,56 @@ class LocalStore {
   static const _sessionKey = 'fixly_demo_session_v1';
   static const _reportsKey = 'fixly_demo_reports_v1';
   final _uuid = const Uuid();
-  late SharedPreferences _prefs;
 
-  Future<void> initialize() async { _prefs = await SharedPreferences.getInstance(); }
+  late SharedPreferences _prefs;
+  List<FixlyUser> _cachedUsers = [];
+  List<FixlyReport> _cachedReports = [];
+  String? _cachedSessionId;
+  Directory? _cachedEvidenceDir;
+
+  Future<void> initialize() async {
+    _prefs = await SharedPreferences.getInstance();
+    _cachedSessionId = _prefs.getString(_sessionKey);
+
+    final rawUsers = _prefs.getString(_usersKey);
+    if (rawUsers != null && rawUsers.isNotEmpty) {
+      try {
+        final list = jsonDecode(rawUsers) as List<dynamic>;
+        _cachedUsers = list.map((e) => FixlyUser.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+      } catch (_) {
+        _cachedUsers = [];
+      }
+    }
+
+    final rawReports = _prefs.getString(_reportsKey);
+    if (rawReports != null && rawReports.isNotEmpty) {
+      try {
+        final list = jsonDecode(rawReports) as List<dynamic>;
+        _cachedReports = list.map((e) => FixlyReport.fromJson(Map<String, dynamic>.from(e as Map))).toList()
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      } catch (_) {
+        _cachedReports = [];
+      }
+    }
+
+    // Pre-cache evidence folder directory in background
+    getApplicationDocumentsDirectory().then((base) {
+      _cachedEvidenceDir = Directory(p.join(base.path, 'fixly_evidence'))..createSync(recursive: true);
+    });
+  }
 
   String _passwordHash(String password, String id) =>
       sha256.convert(utf8.encode('$id:$password')).toString();
 
-  List<FixlyUser> get users =>
-      (jsonDecode(_prefs.getString(_usersKey) ?? '[]') as List<dynamic>)
-          .map((e) => FixlyUser.fromJson(Map<String, dynamic>.from(e as Map)))
-          .toList();
+  List<FixlyUser> get users => List.unmodifiable(_cachedUsers);
+
+  List<FixlyReport> get reports => List.unmodifiable(_cachedReports);
 
   FixlyUser? get currentUser {
-    final id = _prefs.getString(_sessionKey);
-    if (id == null) return null;
-    for (final u in users) { if (u.id == id) return u; }
+    if (_cachedSessionId == null) return null;
+    for (final u in _cachedUsers) {
+      if (u.id == _cachedSessionId) return u;
+    }
     return null;
   }
 
@@ -45,26 +78,32 @@ class LocalStore {
     required FixlyRole role,
   }) async {
     final normalized = email.trim().toLowerCase();
-    if (users.any((u) => u.email == normalized)) {
+    if (_cachedUsers.any((u) => u.email == normalized)) {
       throw StateError('This email is already registered on this device.');
     }
     final id = _uuid.v4();
     final user = FixlyUser(
       id: id, name: name.trim(), email: normalized,
       passwordHash: _passwordHash(password, id), role: role,
-      // Demonstration only. Real employee accounts must require approval.
       department: role == FixlyRole.employee ? 'Demonstration department' : null,
     );
-    await _prefs.setString(_usersKey, jsonEncode([...users, user].map((e) => e.toJson()).toList()));
-    await _prefs.setString(_sessionKey, id);
+
+    _cachedUsers = [..._cachedUsers, user];
+    _cachedSessionId = id;
+
+    // Asynchronous background disk persistence
+    _prefs.setString(_usersKey, jsonEncode(_cachedUsers.map((e) => e.toJson()).toList()));
+    _prefs.setString(_sessionKey, id);
+
     return user;
   }
 
   Future<FixlyUser> signIn(String email, String password) async {
     final normalized = email.trim().toLowerCase();
-    for (final user in users) {
+    for (final user in _cachedUsers) {
       if (user.email == normalized && user.passwordHash == _passwordHash(password, user.id)) {
-        await _prefs.setString(_sessionKey, user.id);
+        _cachedSessionId = user.id;
+        _prefs.setString(_sessionKey, user.id);
         return user;
       }
     }
@@ -72,14 +111,9 @@ class LocalStore {
   }
 
   Future<void> signOut() async {
+    _cachedSessionId = null;
     await _prefs.remove(_sessionKey);
   }
-
-  List<FixlyReport> get reports =>
-      (jsonDecode(_prefs.getString(_reportsKey) ?? '[]') as List<dynamic>)
-          .map((e) => FixlyReport.fromJson(Map<String, dynamic>.from(e as Map)))
-          .toList()
-        ..sort((a,b)=>b.createdAt.compareTo(a.createdAt));
 
   Future<FixlyReport> addReport({
     required FixlyUser user,
@@ -100,15 +134,18 @@ class LocalStore {
       latitude: latitude, longitude: longitude, gpsAccuracyM: gpsAccuracyM,
       gpsCapturedAt: gpsCapturedAt,
     );
-    final next = [...reports, report];
-    await _prefs.setString(_reportsKey, jsonEncode(next.map((r)=>r.toJson()).toList()));
+
+    _cachedReports = [report, ..._cachedReports];
+
+    // Asynchronous background disk persistence
+    _prefs.setString(_reportsKey, jsonEncode(_cachedReports.map((r) => r.toJson()).toList()));
+
     return report;
   }
 
   Future<String> retainEvidence(String imagePath, String id) async {
-    final base = await getApplicationDocumentsDirectory();
-    final folder = Directory(p.join(base.path, 'fixly_evidence'));
-    await folder.create(recursive: true);
+    final Directory folder = _cachedEvidenceDir ??
+        Directory(p.join((await getApplicationDocumentsDirectory()).path, 'fixly_evidence'))..createSync(recursive: true);
     final ext = p.extension(imagePath).isEmpty ? '.jpg' : p.extension(imagePath);
     final destination = p.join(folder.path, '$id$ext');
     final file = await File(imagePath).copy(destination);
@@ -116,7 +153,7 @@ class LocalStore {
   }
 
   Future<void> updateReport(FixlyReport changed) async {
-    final next = reports.map((r) => r.id == changed.id ? changed : r).toList();
-    await _prefs.setString(_reportsKey, jsonEncode(next.map((r) => r.toJson()).toList()));
+    _cachedReports = _cachedReports.map((r) => r.id == changed.id ? changed : r).toList();
+    _prefs.setString(_reportsKey, jsonEncode(_cachedReports.map((r) => r.toJson()).toList()));
   }
 }

@@ -18,8 +18,20 @@ class _SplashScreenState extends State<SplashScreen> {
   @override
   void initState() {
     super.initState();
+    _checkNavigation();
+  }
+
+  @override
+  void didUpdateWidget(SplashScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isLoggedIn && !oldWidget.isLoggedIn) {
+      _checkNavigation();
+    }
+  }
+
+  void _checkNavigation() {
     if (widget.isLoggedIn) {
-      Future.delayed(const Duration(milliseconds: 1200), () {
+      Future.delayed(const Duration(milliseconds: 2000), () {
         if (mounted) widget.onContinue();
       });
     }

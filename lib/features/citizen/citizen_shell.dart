@@ -1,7 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'dart:io';
 
 import '../../core/palette.dart';
 import '../../features/camera/camera_page.dart';
@@ -35,7 +36,6 @@ class _CitizenShellState extends State<CitizenShell> {
   Future<void> _requestInitialCameraPermission() async {
     if (_askedCamera || !mounted) return;
     _askedCamera = true;
-    // Requested once upon entering the citizen dashboard, as specified.
     final status = await Permission.camera.request();
     if (!mounted) return;
     setState(() => _cameraPermission = status);
@@ -78,27 +78,115 @@ class _CitizenShellState extends State<CitizenShell> {
     setState(() { _refresh++; _tab = 1; });
   }
 
+  void _openAccountSheet() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(25)),
+      ),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(24, 20, 24, 32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 40, height: 4,
+                decoration: BoxDecoration(color: FixlyColors.line, borderRadius: BorderRadius.circular(2)),
+              ),
+            ),
+            const SizedBox(height: 20),
+            Row(
+              children: [
+                CircleAvatar(
+                  radius: 26,
+                  backgroundColor: const Color(0xFFE8F0FF),
+                  child: Text(
+                    widget.user.name.isEmpty ? 'C' : widget.user.name[0].toUpperCase(),
+                    style: const TextStyle(color: FixlyColors.blue, fontWeight: FontWeight.w800, fontSize: 20),
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(widget.user.name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                      const SizedBox(height: 2),
+                      Text(widget.user.email, style: const TextStyle(color: FixlyColors.muted, fontSize: 13)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            const Chip(
+              avatar: Icon(Icons.person_outline, size: 18, color: FixlyColors.blue),
+              label: Text('Citizen account', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+              backgroundColor: Color(0xFFEDF3FF),
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Local development mode: accounts stay on this device. No Firebase sync is connected yet.',
+              style: TextStyle(color: FixlyColors.muted, fontSize: 12, height: 1.4),
+            ),
+            const SizedBox(height: 22),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.redAccent,
+                  side: const BorderSide(color: Colors.redAccent),
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                ),
+                onPressed: () async {
+                  Navigator.pop(ctx);
+                  await widget.onLogout();
+                },
+                icon: const Icon(Icons.logout),
+                label: const Text('Sign out', style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     body: SafeArea(child: IndexedStack(index:_tab,children:[
       _home(),
       ReportsPage(key:ValueKey(_refresh), user:widget.user),
-      _account(),
     ])),
     bottomNavigationBar: NavigationBar(selectedIndex:_tab,
       onDestinationSelected:(i)=>setState(() => _tab=i),
       destinations:const [
         NavigationDestination(icon:Icon(Icons.home_outlined),selectedIcon:Icon(Icons.home_rounded),label:'Home'),
         NavigationDestination(icon:Icon(Icons.assignment_outlined),selectedIcon:Icon(Icons.assignment_rounded),label:'Reports'),
-        NavigationDestination(icon:Icon(Icons.person_outline),selectedIcon:Icon(Icons.person_rounded),label:'Account'),
       ]),
   );
 
   Widget _home() => ListView(padding:const EdgeInsets.fromLTRB(20,23,20,28),children:[
     Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[
-      const FixlyBrand(),CircleAvatar(backgroundColor:const Color(0xFFE8F0FF),
-        child:Text(widget.user.name.isEmpty?'C':widget.user.name[0].toUpperCase(),
-          style:const TextStyle(color:FixlyColors.blue,fontWeight:FontWeight.w800))),
+      const FixlyBrand(),
+      InkWell(
+        onTap: _openAccountSheet,
+        borderRadius: BorderRadius.circular(24),
+        child: Tooltip(
+          message: 'Account profile',
+          child: CircleAvatar(
+            backgroundColor: const Color(0xFFE8F0FF),
+            child: Text(
+              widget.user.name.isEmpty ? 'C' : widget.user.name[0].toUpperCase(),
+              style: const TextStyle(color: FixlyColors.blue, fontWeight: FontWeight.w800),
+            ),
+          ),
+        ),
+      ),
     ]),
     const SizedBox(height:25),
     Container(padding:const EdgeInsets.all(23),
@@ -157,20 +245,5 @@ class _CitizenShellState extends State<CitizenShell> {
     const SizedBox(height:16),
     const Text('Your previous captures are kept in the Reports tab.',
       style:TextStyle(color:FixlyColors.muted,fontSize:12.5)),
-  ]);
-
-  Widget _account() => ListView(padding:const EdgeInsets.all(24),children:[
-    const Text('Your account',style:TextStyle(fontSize:26,fontWeight:FontWeight.w800)),
-    const SizedBox(height:22),
-    Card(child:Padding(padding:const EdgeInsets.all(20),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-      Text(widget.user.name,style:const TextStyle(fontSize:19,fontWeight:FontWeight.w800)),
-      const SizedBox(height:5),Text(widget.user.email,style:const TextStyle(color:FixlyColors.muted)),
-      const SizedBox(height:12),const Chip(label:Text('Citizen account')),
-    ]))),
-    const SizedBox(height:18),
-    const Text('Development build: local account and locally stored reports only. No Firebase sync is connected yet.',
-      style:TextStyle(color:FixlyColors.muted)),
-    const SizedBox(height:16),
-    OutlinedButton.icon(onPressed:widget.onLogout,icon:const Icon(Icons.logout),label:const Text('Sign out')),
   ]);
 }
