@@ -41,7 +41,7 @@ class _AuthScreenState extends State<AuthScreen> {
     final hasNumber = RegExp(r'[0-9]').hasMatch(v);
     final hasSpecial = RegExp(r'[^a-zA-Z0-9]').hasMatch(v);
     if (!hasMinLength || !hasCapital || !hasSmall || !hasNumber || !hasSpecial) {
-      return 'Password must contain 8 chars, 1 capital letter,\n1 small letter, 1 number, and 1 special character';
+      return 'Password must contain at least 8 characters, 1 capital letter,\n1 small letter, 1 number, and 1 special character';
     }
     return null;
   }
@@ -58,7 +58,7 @@ class _AuthScreenState extends State<AuthScreen> {
       widget.onAuthenticated(u);
     } catch (e) {
       if (!mounted) return;
-      final msg = e.toString().replaceFirst('Bad state: ', '');
+      final msg = e.toString().replaceFirst('Bad state: ', '').replaceFirst('Exception: ', '');
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
     } finally {
       if (mounted) setState(() => _busy = false);
