@@ -71,18 +71,6 @@ class LocalStore {
     return null;
   }
 
-  Future<void> signUpWithDirectUser(FixlyUser user) async {
-    final existingIndex = _cachedUsers.indexWhere((u) => u.id == user.id || u.email == user.email);
-    if (existingIndex >= 0) {
-      _cachedUsers[existingIndex] = user;
-    } else {
-      _cachedUsers = [..._cachedUsers, user];
-    }
-    _cachedSessionId = user.id;
-    _prefs.setString(_usersKey, jsonEncode(_cachedUsers.map((e) => e.toJson()).toList()));
-    _prefs.setString(_sessionKey, user.id);
-  }
-
   Future<FixlyUser> signUp({
     required String name,
     required String email,
