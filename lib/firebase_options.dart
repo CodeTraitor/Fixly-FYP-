@@ -5,15 +5,6 @@ import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, kIsWeb, TargetPlatform;
 
 /// Default [FirebaseOptions] for use with your Firebase apps.
-///
-/// Example:
-/// ```dart
-/// import 'firebase_options.dart';
-/// // ...
-/// await Firebase.initializeApp(
-///   options: DefaultFirebaseOptions.currentPlatform,
-/// );
-/// ```
 class DefaultFirebaseOptions {
   static FirebaseOptions get currentPlatform {
     if (kIsWeb) {
@@ -25,15 +16,9 @@ class DefaultFirebaseOptions {
       case TargetPlatform.iOS:
         return ios;
       case TargetPlatform.macOS:
-        throw UnsupportedError(
-          'DefaultFirebaseOptions have not been configured for macos - '
-          'you can reconfigure this by running the FlutterFire CLI again.',
-        );
+        return macos;
       case TargetPlatform.windows:
-        throw UnsupportedError(
-          'DefaultFirebaseOptions have not been configured for windows - '
-          'you can reconfigure this by running the FlutterFire CLI again.',
-        );
+        return windows;
       case TargetPlatform.linux:
         throw UnsupportedError(
           'DefaultFirebaseOptions have not been configured for linux - '
@@ -47,29 +32,47 @@ class DefaultFirebaseOptions {
   }
 
   static const FirebaseOptions web = FirebaseOptions(
-    apiKey: 'AIzaSyATrccoPXNe3JyGeOURtp5PWJ3qeB2KvM4',
-    appId: '1:680028788302:web:f3c195635c37438993d51f',
-    messagingSenderId: '680028788302',
-    projectId: 'fixly-a0c96',
-    authDomain: 'fixly-a0c96.firebaseapp.com',
-    storageBucket: 'fixly-a0c96.firebasestorage.app',
-    measurementId: 'G-1QD5H8FJXD',
+    apiKey: 'AIzaSyAGKjB0TKCoRs-cyqjqJKzQ1HFikjSqMNk',
+    appId: '1:384918130352:web:776add76f5338211ff3575',
+    messagingSenderId: '384918130352',
+    projectId: 'fixly-691c0',
+    authDomain: 'fixly-691c0.firebaseapp.com',
+    storageBucket: 'fixly-691c0.firebasestorage.app',
+    measurementId: 'G-L36P597SNP',
   );
 
   static const FirebaseOptions android = FirebaseOptions(
-    apiKey: 'AIzaSyDIhKBDcvIJkb1Xh6Im1nboeMvAV1_P1vs',
-    appId: '1:680028788302:android:1ada9357ec22637b93d51f',
-    messagingSenderId: '680028788302',
-    projectId: 'fixly-a0c96',
-    storageBucket: 'fixly-a0c96.firebasestorage.app',
+    apiKey: 'AIzaSyB_N4ITwB90T8Y2PbrEjoIGK9k58CMQ1fo',
+    appId: '1:384918130352:android:4d08311c0b9f517cff3575',
+    messagingSenderId: '384918130352',
+    projectId: 'fixly-691c0',
+    storageBucket: 'fixly-691c0.firebasestorage.app',
+  );
+  static const FirebaseOptions ios = FirebaseOptions(
+    apiKey: 'AIzaSyC6bUM65UVjjPuelOravRopsJzyRf4IPwY',
+    appId: '1:384918130352:ios:16b354c8e5317d23ff3575',
+    messagingSenderId: '384918130352',
+    projectId: 'fixly-691c0',
+    storageBucket: 'fixly-691c0.firebasestorage.app',
+    iosBundleId: 'com.fixly.fixly',
   );
 
-  static const FirebaseOptions ios = FirebaseOptions(
-    apiKey: 'AIzaSyDH-iSpjZ06lskXtmgVUrzHF5uoqqG69cw',
-    appId: '1:680028788302:ios:76f3d21e9df11a4593d51f',
-    messagingSenderId: '680028788302',
-    projectId: 'fixly-a0c96',
-    storageBucket: 'fixly-a0c96.firebasestorage.app',
+  static const FirebaseOptions macos = FirebaseOptions(
+    apiKey: 'AIzaSyC6bUM65UVjjPuelOravRopsJzyRf4IPwY',
+    appId: '1:384918130352:ios:16b354c8e5317d23ff3575',
+    messagingSenderId: '384918130352',
+    projectId: 'fixly-691c0',
+    storageBucket: 'fixly-691c0.firebasestorage.app',
     iosBundleId: 'com.fixly.fixly',
+  );
+
+  static const FirebaseOptions windows = FirebaseOptions(
+    apiKey: 'AIzaSyAGKjB0TKCoRs-cyqjqJKzQ1HFikjSqMNk',
+    appId: '1:384918130352:web:776add76f5338211ff3575',
+    messagingSenderId: '384918130352',
+    projectId: 'fixly-691c0',
+    authDomain: 'fixly-691c0.firebaseapp.com',
+    storageBucket: 'fixly-691c0.firebasestorage.app',
+    measurementId: 'G-L36P597SNP',
   );
 }

@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -69,6 +71,18 @@ class LocalStore {
       if (u.id == _cachedSessionId) return u;
     }
     return null;
+  }
+
+  Future<void> signUpWithDirectUser(FixlyUser user) async {
+    final existingIndex = _cachedUsers.indexWhere((u) => u.id == user.id || u.email == user.email);
+    if (existingIndex >= 0) {
+      _cachedUsers[existingIndex] = user;
+    } else {
+      _cachedUsers = [..._cachedUsers, user];
+    }
+    _cachedSessionId = user.id;
+    _prefs.setString(_usersKey, jsonEncode(_cachedUsers.map((e) => e.toJson()).toList()));
+    _prefs.setString(_sessionKey, user.id);
   }
 
   Future<FixlyUser> signUp({
@@ -140,6 +154,23 @@ class LocalStore {
     // Asynchronous background disk persistence
     _prefs.setString(_reportsKey, jsonEncode(_cachedReports.map((r) => r.toJson()).toList()));
 
+    // Synchronize report document to Cloud Firestore
+    try {
+      FirebaseFirestore.instance.collection('reports').doc(id).set({
+        'id': id,
+        'citizenId': user.id,
+        'source': source.name,
+        'category': category,
+        'description': description,
+        'latitude': latitude,
+        'longitude': longitude,
+        'status': report.status.name,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    } catch (e) {
+      debugPrint('Firestore report sync note: $e');
+    }
+
     return report;
   }
 
@@ -155,5 +186,16 @@ class LocalStore {
   Future<void> updateReport(FixlyReport changed) async {
     _cachedReports = _cachedReports.map((r) => r.id == changed.id ? changed : r).toList();
     _prefs.setString(_reportsKey, jsonEncode(_cachedReports.map((r) => r.toJson()).toList()));
+
+    // Synchronize updated report to Cloud Firestore
+    try {
+      FirebaseFirestore.instance.collection('reports').doc(changed.id).update({
+        'status': changed.status.name,
+        'resolutionNote': changed.resolutionNote,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } catch (e) {
+      debugPrint('Firestore update report note: $e');
+    }
   }
 }

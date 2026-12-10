@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../core/palette.dart';
 import '../models/fixly_user.dart';
-import '../services/local_store.dart';
+import '../services/auth_service.dart';
 import '../features/auth/auth_screen.dart';
 import '../features/citizen/citizen_shell.dart';
 import '../features/employee/employee_shell.dart';
@@ -20,12 +20,12 @@ class _FixlyAppState extends State<FixlyApp> {
   @override
   void initState() {
     super.initState();
-    _user = LocalStore.instance.currentUser;
+    _user = AuthService.instance.currentUser;
   }
 
   void _authenticated(FixlyUser user) => setState(() { _user = user; _showSplash = false; });
   Future<void> _logout() async {
-    await LocalStore.instance.signOut();
+    await AuthService.instance.signOut();
     if (!mounted) return;
     setState(() => _user = null);
   }

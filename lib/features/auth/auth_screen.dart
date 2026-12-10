@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/palette.dart';
 import '../../models/fixly_user.dart';
-import '../../services/local_store.dart';
+import '../../services/auth_service.dart';
 import '../../widgets/fixly_brand.dart';
 
 class AuthScreen extends StatefulWidget {
@@ -41,7 +41,7 @@ class _AuthScreenState extends State<AuthScreen> {
     final hasNumber = RegExp(r'[0-9]').hasMatch(v);
     final hasSpecial = RegExp(r'[^a-zA-Z0-9]').hasMatch(v);
     if (!hasMinLength || !hasCapital || !hasSmall || !hasNumber || !hasSpecial) {
-      return 'Password must contain 8 chars, 1 capital letter,\n1 small letter, 1 number, and 1 special character';
+      return 'Password must contain at least 8 characters, 1 capital letter,\n1 small letter, 1 number, and 1 special character';
     }
     return null;
   }
@@ -51,14 +51,14 @@ class _AuthScreenState extends State<AuthScreen> {
     setState(() => _busy = true);
     try {
       final u = _signUp
-        ? await LocalStore.instance.signUp(name: _name.text, email: _email.text,
+        ? await AuthService.instance.signUp(name: _name.text, email: _email.text,
             password: _password.text, role: _role)
-        : await LocalStore.instance.signIn(_email.text, _password.text);
+        : await AuthService.instance.signIn(_email.text, _password.text);
       if (!mounted) return;
       widget.onAuthenticated(u);
     } catch (e) {
       if (!mounted) return;
-      final msg = e.toString().replaceFirst('Bad state: ', '');
+      final msg = e.toString().replaceFirst('Bad state: ', '').replaceFirst('Exception: ', '');
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -72,9 +72,9 @@ class _AuthScreenState extends State<AuthScreen> {
       final googleName = _name.text.trim().isNotEmpty ? _name.text.trim() : 'Google User';
       FixlyUser u;
       try {
-        u = await LocalStore.instance.signIn(googleEmail, 'GoogleUserPass123!');
+        u = await AuthService.instance.signIn(googleEmail, 'GoogleUserPass123!');
       } catch (_) {
-        u = await LocalStore.instance.signUp(
+        u = await AuthService.instance.signUp(
           name: googleName,
           email: googleEmail,
           password: 'GoogleUserPass123!',
@@ -125,9 +125,13 @@ class _AuthScreenState extends State<AuthScreen> {
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () {
+            onPressed: () async {
               final targetEmail = resetEmailController.text.trim();
               Navigator.pop(ctx);
+              if (targetEmail.isNotEmpty) {
+                await AuthService.instance.sendPasswordResetEmail(targetEmail);
+              }
+              if (!mounted) return;
               ScaffoldMessenger.of(context).showSnackBar(SnackBar(
                 content: Text(targetEmail.isNotEmpty
                   ? 'Password reset link sent to $targetEmail'

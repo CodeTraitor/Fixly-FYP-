@@ -1,13 +1,13 @@
 {
   "project_info": {
-    "project_number": "680028788302",
-    "project_id": "fixly-a0c96",
-    "storage_bucket": "fixly-a0c96.firebasestorage.app"
+    "project_number": "384918130352",
+    "project_id": "fixly-691c0",
+    "storage_bucket": "fixly-691c0.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:680028788302:android:1ada9357ec22637b93d51f",
+        "mobilesdk_app_id": "1:384918130352:android:4d08311c0b9f517cff3575",
         "android_client_info": {
           "package_name": "com.fixly.fixly"
         }
@@ -15,7 +15,7 @@
       "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyDIhKBDcvIJkb1Xh6Im1nboeMvAV1_P1vs"
+          "current_key": "AIzaSyB_N4ITwB90T8Y2PbrEjoIGK9k58CMQ1fo"
         }
       ],
       "services": {
