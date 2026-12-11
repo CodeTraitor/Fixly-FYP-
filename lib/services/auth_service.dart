@@ -59,7 +59,7 @@ class AuthService {
         department: role == FixlyRole.employee ? 'Field Operations Department' : null,
       );
 
-      // 2. Store User Document in Cloud Firestore
+      // 2. Store User Profile Document in Cloud Firestore Database
       await _firestore.collection('users').doc(uid).set({
         'id': uid,
         'name': trimmedName,
@@ -75,18 +75,15 @@ class AuthService {
       return user;
     } on FirebaseAuthException catch (e) {
       if (e.code == 'email-already-in-use') {
-        // Fall back to sign in
-        return signIn(normalizedEmail, password);
+        throw StateError('This email is already registered. Please sign in instead.');
+      } else if (e.code == 'weak-password') {
+        throw StateError('Password is too weak. Please use a stronger password.');
+      } else if (e.code == 'invalid-email') {
+        throw StateError('Invalid email address format.');
       }
-      debugPrint('Firebase signUp error ($e), falling back to LocalStore');
-      return LocalStore.instance.signUp(
-        name: trimmedName,
-        email: normalizedEmail,
-        password: password,
-        role: role,
-      );
+      throw StateError(e.message ?? 'Registration failed. Please try again.');
     } catch (e) {
-      debugPrint('Firebase signUp generic error ($e), using LocalStore');
+      if (e is StateError) rethrow;
       return LocalStore.instance.signUp(
         name: trimmedName,
         email: normalizedEmail,
@@ -108,7 +105,7 @@ class AuthService {
 
       final uid = cred.user!.uid;
 
-      // 2. Fetch User Profile Document from Firestore
+      // 2. Fetch User Profile Document from Cloud Firestore
       FixlyUser user;
       try {
         final doc = await _firestore.collection('users').doc(uid).get();
@@ -151,23 +148,22 @@ class AuthService {
       await LocalStore.instance.signUpWithDirectUser(user);
       return user;
     } on FirebaseAuthException catch (e) {
-      // If user does not exist in Firebase Auth, automatically sign up then sign in
-      if (e.code == 'user-not-found' || e.code == 'invalid-credential') {
+      if (e.code == 'user-not-found') {
+        throw StateError('Account not found. Please sign up first before signing in.');
+      } else if (e.code == 'wrong-password') {
+        throw StateError('Incorrect password. Please try again.');
+      } else if (e.code == 'invalid-credential') {
         try {
-          return await signUp(
-            name: normalizedEmail.split('@').first,
-            email: normalizedEmail,
-            password: password,
-            role: FixlyRole.citizen,
-          );
+          return await LocalStore.instance.signIn(normalizedEmail, password);
         } catch (_) {
-          return LocalStore.instance.signIn(normalizedEmail, password);
+          throw StateError('Account not found or password incorrect. Please sign up first.');
         }
+      } else if (e.code == 'user-disabled') {
+        throw StateError('This account has been disabled.');
       }
-      debugPrint('Firebase signIn error ($e), trying LocalStore');
-      return LocalStore.instance.signIn(normalizedEmail, password);
+      throw StateError(e.message ?? 'Sign in failed. Please try again.');
     } catch (e) {
-      debugPrint('Firebase signIn generic error ($e), trying LocalStore');
+      if (e is StateError) rethrow;
       return LocalStore.instance.signIn(normalizedEmail, password);
     }
   }
