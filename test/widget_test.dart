@@ -5,6 +5,6 @@ import 'package:flutter/material.dart';
 void main() {
   testWidgets('Fixly App Splash Screen Test', (WidgetTester tester) async {
     await tester.pumpWidget(MaterialApp(home: SplashScreen(onContinue: () {})));
-    expect(find.text('Get started  →'), findsOneWidget);
+    expect(find.text('Fixly'), findsOneWidget);
   });
 }

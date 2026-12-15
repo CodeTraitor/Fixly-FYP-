@@ -1,6 +1,67 @@
 import 'package:flutter/material.dart';
 import '../core/palette.dart';
 
+class RoadLogoIcon extends StatelessWidget {
+  const RoadLogoIcon({super.key, this.size = 42, this.dark = false});
+  final double size;
+  final bool dark;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: const Color(0xFFD3EE48), // Lime green accent
+        borderRadius: BorderRadius.circular(size * 0.3),
+      ),
+      child: CustomPaint(
+        painter: _RoadIconPainter(dark: dark),
+      ),
+    );
+  }
+}
+
+class _RoadIconPainter extends CustomPainter {
+  final bool dark;
+  _RoadIconPainter({this.dark = false});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = dark ? Colors.black : const Color(0xFF0D1E16)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = size.width * 0.055
+      ..strokeCap = StrokeCap.round;
+
+    final width = size.width;
+    final height = size.height;
+
+    // Center dashed lane
+    final centerPath = Path();
+    centerPath.moveTo(width * 0.5, height * 0.24);
+    centerPath.lineTo(width * 0.5, height * 0.42);
+    centerPath.moveTo(width * 0.5, height * 0.54);
+    centerPath.lineTo(width * 0.5, height * 0.76);
+    canvas.drawPath(centerPath, paint);
+
+    // Left line
+    final leftPath = Path();
+    leftPath.moveTo(width * 0.38, height * 0.24);
+    leftPath.lineTo(width * 0.24, height * 0.76);
+    canvas.drawPath(leftPath, paint);
+
+    // Right line
+    final rightPath = Path();
+    rightPath.moveTo(width * 0.62, height * 0.24);
+    rightPath.lineTo(width * 0.76, height * 0.76);
+    canvas.drawPath(rightPath, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
 class FixlyBrand extends StatelessWidget {
   const FixlyBrand({super.key, this.light = false, this.large = false});
   final bool light;
@@ -9,25 +70,17 @@ class FixlyBrand extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Row(mainAxisSize: MainAxisSize.min, children: [
-      Container(
-        width: large ? 64 : 42, height: large ? 64 : 42,
-        decoration: BoxDecoration(
-          color: light ? Colors.white : FixlyColors.blue,
-          borderRadius: BorderRadius.circular(large ? 22 : 14),
+      RoadLogoIcon(size: large ? 60 : 42),
+      const SizedBox(width: 12),
+      Text(
+        'Fixly',
+        style: TextStyle(
+          fontSize: large ? 38 : 28,
+          fontWeight: FontWeight.w900,
+          letterSpacing: -1.0,
+          color: light ? Colors.white : const Color(0xFF0F241C),
         ),
-        child: Icon(Icons.location_on_rounded,
-          size: large ? 34 : 24,
-          color: light ? FixlyColors.blue : Colors.white),
       ),
-      const SizedBox(width: 11),
-      RichText(text: TextSpan(
-        style: TextStyle(fontSize: large ? 44 : 28, fontWeight: FontWeight.w900,
-          letterSpacing: -2, color: light ? Colors.white : FixlyColors.ink),
-        children: [
-          const TextSpan(text: 'Fix'),
-          TextSpan(text: 'ly', style: TextStyle(color: light ? const Color(0xFFAFC7FF) : FixlyColors.blue)),
-        ],
-      )),
     ]);
   }
 }

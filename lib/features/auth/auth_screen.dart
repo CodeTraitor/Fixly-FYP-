@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../core/palette.dart';
 import '../../models/fixly_user.dart';
 import '../../services/auth_service.dart';
 import '../../widgets/fixly_brand.dart';
@@ -99,7 +98,7 @@ class _AuthScreenState extends State<AuthScreen> {
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: const Row(children: [
-          Icon(Icons.lock_reset_rounded, color: FixlyColors.blue),
+          Icon(Icons.lock_reset_rounded, color: Color(0xFF144D37)),
           SizedBox(width: 10),
           Text('Forgot password?'),
         ]),
@@ -114,6 +113,7 @@ class _AuthScreenState extends State<AuthScreen> {
               keyboardType: TextInputType.emailAddress,
               decoration: const InputDecoration(
                 labelText: 'Email address',
+                hintText: 'you@example.com',
                 prefixIcon: Icon(Icons.mail_outline),
               ),
             ),
@@ -125,6 +125,7 @@ class _AuthScreenState extends State<AuthScreen> {
             child: const Text('Cancel'),
           ),
           FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xFF144D37)),
             onPressed: () async {
               final targetEmail = resetEmailController.text.trim();
               Navigator.pop(ctx);
@@ -145,159 +146,362 @@ class _AuthScreenState extends State<AuthScreen> {
     );
   }
 
+  InputDecoration _inputStyle({required String hintText, Widget? suffixIcon}) {
+    return InputDecoration(
+      hintText: hintText,
+      hintStyle: const TextStyle(color: Color(0xFF94A39A), fontSize: 15),
+      filled: true,
+      fillColor: Colors.white,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+      suffixIcon: suffixIcon,
+      errorMaxLines: 2,
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: const BorderSide(color: Color(0xFFE0E7E0)),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: const BorderSide(color: Color(0xFFE0E7E0)),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: const BorderSide(color: Color(0xFF144D37), width: 1.8),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
-    body: SafeArea(child: Center(child: SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 23, vertical: 24),
-      child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 460),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const FixlyBrand(),
-          const SizedBox(height: 32),
-          Text(_signUp ? 'Create your Fixly account' : 'Welcome',
-            style: const TextStyle(fontSize: 29, color: FixlyColors.ink, fontWeight: FontWeight.w800, letterSpacing: -0.8)),
-          const SizedBox(height: 8),
-          Text(_signUp ? 'Join as a citizen or register as a field employee.'
-                       : 'Sign in to access your Fixly dashboard.',
-            style: const TextStyle(color: FixlyColors.muted)),
-          const SizedBox(height: 24),
-          Form(key: _formKey, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            if (_signUp) ...[
-              const Text('I am registering as', style: TextStyle(fontWeight: FontWeight.w700)),
-              const SizedBox(height: 12),
-              Row(children: [
-                Expanded(child: _roleOption(FixlyRole.citizen, Icons.person_outline_rounded, 'Citizen')),
-                const SizedBox(width: 12),
-                Expanded(child: _roleOption(FixlyRole.employee, Icons.engineering_outlined, 'Field employee')),
-              ]),
-              const SizedBox(height: 16),
-              TextFormField(controller: _name, textCapitalization: TextCapitalization.words,
-                decoration: const InputDecoration(labelText: 'Full name', prefixIcon: Icon(Icons.person_outline)),
-                validator: (v) => (v?.trim().length ?? 0) < 2 ? 'Enter your full name' : null),
-              const SizedBox(height: 14),
-            ],
-            TextFormField(controller: _email, keyboardType: TextInputType.emailAddress,
-              textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(labelText: 'Email address', prefixIcon: Icon(Icons.mail_outline)),
-              validator: (v) => v == null || !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(v.trim())
-                ? 'Enter a valid email address' : null),
-            const SizedBox(height: 14),
-            TextFormField(controller: _password, obscureText: _obscure,
-              decoration: InputDecoration(
-                labelText: 'Password',
-                prefixIcon: const Icon(Icons.lock_outline),
-                errorMaxLines: 2,
-                helperText: _signUp ? 'Password must contain at least 8 characters, 1 capital letter,\n1 small letter, 1 number, and 1 special character' : null,
-                helperMaxLines: 2,
-                suffixIcon: IconButton(tooltip: _obscure?'Show password':'Hide password',
-                  icon: Icon(_obscure?Icons.visibility_outlined:Icons.visibility_off_outlined),
-                  onPressed: () => setState(() => _obscure = !_obscure)),
-              ),
-              validator: _validatePassword),
-            if (_signUp) ...[
-              const SizedBox(height: 14),
-              TextFormField(controller: _confirmPassword, obscureText: _obscure,
-                decoration: InputDecoration(
-                  labelText: 'Confirm password',
-                  prefixIcon: const Icon(Icons.lock_outline),
-                  errorMaxLines: 2,
-                  suffixIcon: IconButton(tooltip: _obscure?'Show password':'Hide password',
-                    icon: Icon(_obscure?Icons.visibility_outlined:Icons.visibility_off_outlined),
-                    onPressed: () => setState(() => _obscure = !_obscure)),
+    backgroundColor: const Color(0xFFF6F8F5),
+    body: SafeArea(
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const FixlyBrand(),
+                const SizedBox(height: 28),
+
+                // Heading & Subtitle
+                Text(
+                  _signUp ? 'Create your account' : 'Sign in to Fixly',
+                  style: const TextStyle(
+                    fontSize: 30,
+                    color: Color(0xFF0F241C),
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.6,
+                  ),
                 ),
-                validator: (v) {
-                  if (v == null || v.isEmpty) return 'Confirm your password';
-                  if (v != _password.text) return 'Passwords do not match';
-                  return _validatePassword(v);
-                }),
-            ],
-            if (!_signUp)
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton(
-                  onPressed: _forgotPassword,
-                  child: const Text('Forgot password?',
-                    style: TextStyle(color: FixlyColors.blue, fontWeight: FontWeight.w600, fontSize: 13)),
+                const SizedBox(height: 8),
+                Text(
+                  _signUp
+                    ? 'Join Fixly to report issues or complete assigned repairs.'
+                    : 'Use your Fixly account to continue.',
+                  style: const TextStyle(
+                    color: Color(0xFF6B7C73),
+                    fontSize: 15,
+                    height: 1.4,
+                  ),
                 ),
-              ),
-            const SizedBox(height: 16),
-            SizedBox(width: double.infinity, child: FilledButton(
-              onPressed: _busy ? null : _submit,
-              child: _busy ? const SizedBox(width: 20,height: 20,child:CircularProgressIndicator(strokeWidth: 2,color:Colors.white))
-                  : Text(_signUp ? 'Create Account' : 'Sign In'),
-            )),
-          ])),
-          const SizedBox(height: 18),
-          const Row(children: [
-            Expanded(child: Divider(color: FixlyColors.line)),
-            Padding(
-              padding: EdgeInsets.symmetric(horizontal: 12),
-              child: Text('OR', style: TextStyle(color: FixlyColors.muted, fontSize: 12, fontWeight: FontWeight.bold)),
-            ),
-            Expanded(child: Divider(color: FixlyColors.line)),
-          ]),
-          const SizedBox(height: 18),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton(
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                side: const BorderSide(color: FixlyColors.line),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-              ),
-              onPressed: _busy ? null : _continueWithGoogle,
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.g_mobiledata_rounded, size: 28, color: FixlyColors.blue),
-                  SizedBox(width: 8),
-                  Text('Continue with Google', style: TextStyle(color: FixlyColors.ink, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 24),
+
+                Form(
+                  key: _formKey,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (_signUp) ...[
+                        Row(children: [
+                          Expanded(child: _roleOption(FixlyRole.citizen, 'Citizen')),
+                          const SizedBox(width: 12),
+                          Expanded(child: _roleOption(FixlyRole.employee, 'Field employee')),
+                        ]),
+                        const SizedBox(height: 20),
+                        const Text(
+                          'Full name',
+                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: Color(0xFF0F241C)),
+                        ),
+                        const SizedBox(height: 8),
+                        TextFormField(
+                          controller: _name,
+                          textCapitalization: TextCapitalization.words,
+                          decoration: _inputStyle(hintText: 'Enter your full name'),
+                          validator: (v) => (v?.trim().length ?? 0) < 2 ? 'Enter your full name' : null,
+                        ),
+                        const SizedBox(height: 20),
+                      ],
+
+                      // Email Label & Field
+                      const Text(
+                        'Email address',
+                        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: Color(0xFF0F241C)),
+                      ),
+                      const SizedBox(height: 8),
+                      TextFormField(
+                        controller: _email,
+                        keyboardType: TextInputType.emailAddress,
+                        textInputAction: TextInputAction.next,
+                        decoration: _inputStyle(hintText: 'you@example.com'),
+                        validator: (v) => v == null || !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(v.trim())
+                          ? 'Enter a valid email address' : null,
+                      ),
+                      const SizedBox(height: 20),
+
+                      // Password Label & Field
+                      const Text(
+                        'Password',
+                        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: Color(0xFF0F241C)),
+                      ),
+                      const SizedBox(height: 8),
+                      TextFormField(
+                        controller: _password,
+                        obscureText: _obscure,
+                        decoration: _inputStyle(
+                          hintText: _signUp ? 'Create a password' : 'Enter your password',
+                          suffixIcon: IconButton(
+                            tooltip: _obscure ? 'Show password' : 'Hide password',
+                            icon: Icon(
+                              _obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                              color: const Color(0xFF6B7C73),
+                              size: 22,
+                            ),
+                            onPressed: () => setState(() => _obscure = !_obscure),
+                          ),
+                        ),
+                        validator: _validatePassword,
+                      ),
+
+                      if (_signUp) ...[
+                        const SizedBox(height: 20),
+                        const Text(
+                          'Confirm password',
+                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: Color(0xFF0F241C)),
+                        ),
+                        const SizedBox(height: 8),
+                        TextFormField(
+                          controller: _confirmPassword,
+                          obscureText: _obscure,
+                          decoration: _inputStyle(
+                            hintText: 'Confirm your password',
+                            suffixIcon: IconButton(
+                              tooltip: _obscure ? 'Show password' : 'Hide password',
+                              icon: Icon(
+                                _obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                                color: const Color(0xFF6B7C73),
+                                size: 22,
+                              ),
+                              onPressed: () => setState(() => _obscure = !_obscure),
+                            ),
+                          ),
+                          validator: (v) {
+                            if (v == null || v.isEmpty) return 'Confirm your password';
+                            if (v != _password.text) return 'Passwords do not match';
+                            return _validatePassword(v);
+                          },
+                        ),
+                      ],
+
+                      // Forgot Password Link
+                      if (!_signUp) ...[
+                        const SizedBox(height: 10),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: InkWell(
+                            onTap: _forgotPassword,
+                            borderRadius: BorderRadius.circular(6),
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+                              child: Text(
+                                'Forgot password?',
+                                style: TextStyle(
+                                  color: Color(0xFF144D37), // Dark forest green
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 14,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+
+                      const SizedBox(height: 24),
+
+                      // Primary Button
+                      SizedBox(
+                        width: double.infinity,
+                        height: 54,
+                        child: FilledButton(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF144D37), // Dark forest green button
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                            textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                          ),
+                          onPressed: _busy ? null : _submit,
+                          child: _busy
+                            ? const SizedBox(
+                                width: 22,
+                                height: 22,
+                                child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white),
+                              )
+                            : Text(_signUp
+                                ? (_role == FixlyRole.citizen ? 'Create citizen account' : 'Create employee account')
+                                : 'Sign in'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 20),
+
+                // Switch Sign In / Sign Up Link
+                Center(
+                  child: InkWell(
+                    onTap: _busy ? null : () => setState(() {
+                      _signUp = !_signUp;
+                      _confirmPassword.clear();
+                      _formKey.currentState?.reset();
+                    }),
+                    borderRadius: BorderRadius.circular(10),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 16),
+                      child: RichText(
+                        text: TextSpan(
+                          style: const TextStyle(fontSize: 15, fontFamily: 'sans-serif'),
+                          children: [
+                            TextSpan(
+                              text: _signUp ? 'Already registered? ' : 'New to Fixly? ',
+                              style: const TextStyle(color: Color(0xFF6B7C73), fontWeight: FontWeight.w600),
+                            ),
+                            TextSpan(
+                              text: _signUp ? 'Sign in' : 'Create an account',
+                              style: const TextStyle(
+                                color: Color(0xFF144D37), // Dark forest green
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+                const SizedBox(height: 18),
+
+                // Google Sign In Option
+                SizedBox(
+                  width: double.infinity,
+                  height: 52,
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: const Color(0xFF0F241C),
+                      side: const BorderSide(color: Color(0xFFE0E7E0)),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    ),
+                    onPressed: _busy ? null : _continueWithGoogle,
+                    child: const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.g_mobiledata_rounded, size: 30, color: Color(0xFF144D37)),
+                        SizedBox(width: 8),
+                        Text('Continue with Google', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                      ],
+                    ),
+                  ),
+                ),
+
+                if (!_signUp) ...[
+                  const SizedBox(height: 32),
+                  // Bottom Notice Box matching sign-in design
+                  Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEBF4EC), // Light sage green
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFD6EADA),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Icon(
+                            Icons.verified_user_outlined,
+                            size: 22,
+                            color: Color(0xFF144D37),
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'One sign-in for both roles',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF0F241C),
+                                ),
+                              ),
+                              SizedBox(height: 4),
+                              Text(
+                                'Fixly opens the home or tasks screen for your account.',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: Color(0xFF4A5C52),
+                                  height: 1.4,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
-              ),
+              ],
             ),
           ),
-          const SizedBox(height: 18),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton(
-              style: OutlinedButton.styleFrom(
-                backgroundColor: const Color(0xFFEDF3FF),
-                side: const BorderSide(color: FixlyColors.blue, width: 1.2),
-              ),
-              onPressed: _busy ? null : () => setState(() {
-                _signUp = !_signUp;
-                _confirmPassword.clear();
-                _formKey.currentState?.reset();
-              }),
-              child: Text(_signUp ? 'Already registered? Sign In' : 'New to Fixly? Create Account',
-                style: const TextStyle(color: FixlyColors.blue, fontWeight: FontWeight.w800)),
-            ),
-          ),
-          const SizedBox(height: 20),
-          Container(padding: const EdgeInsets.all(15),
-            decoration: BoxDecoration(color: const Color(0xFFEBF2FF),borderRadius: BorderRadius.circular(15)),
-            child: const Row(crossAxisAlignment: CrossAxisAlignment.start,children: [
-              Icon(Icons.info_outline_rounded, size: 20, color: FixlyColors.blue),
-              SizedBox(width: 10),
-              Expanded(child: Text('Local development mode: accounts stay on this device. Employee registration is for interface testing only; production employee roles require administrator approval and Firebase authentication.',
-                style: TextStyle(fontSize: 12, color: FixlyColors.navy, height: 1.45))),
-            ]),
-          ),
-        ]),
+        ),
       ),
-    ))),
+    ),
   );
 
-  Widget _roleOption(FixlyRole role, IconData icon, String title) {
+  Widget _roleOption(FixlyRole role, String title) {
     final selected = _role == role;
-    return InkWell(onTap: () => setState(() => _role = role), borderRadius: BorderRadius.circular(15),
-      child: Container(padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 11),
-        decoration: BoxDecoration(color: selected ? const Color(0xFFEDF3FF) : Colors.white,
-          border: Border.all(color: selected ? FixlyColors.blue : FixlyColors.line, width: selected ? 2 : 1),
-          borderRadius: BorderRadius.circular(15)),
-        child: Column(children: [Icon(icon,color: selected ? FixlyColors.blue : FixlyColors.muted),
-          const SizedBox(height: 8),Text(title, textAlign: TextAlign.center,
-          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13,
-          color:selected?FixlyColors.blue:FixlyColors.ink))]),
+    return InkWell(
+      onTap: () => setState(() => _role = role),
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        decoration: BoxDecoration(
+          color: selected ? const Color(0xFFEBF4EC) : Colors.white,
+          border: Border.all(
+            color: selected ? const Color(0xFF144D37) : const Color(0xFFE0E7E0),
+            width: selected ? 1.5 : 1,
+          ),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Center(
+          child: Text(
+            title,
+            style: TextStyle(
+              fontWeight: FontWeight.w800,
+              fontSize: 15,
+              color: selected ? const Color(0xFF144D37) : const Color(0xFF4A5C52),
+            ),
+          ),
+        ),
       ),
     );
   }
