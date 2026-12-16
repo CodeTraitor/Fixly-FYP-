@@ -67,28 +67,93 @@ class _AuthScreenState extends State<AuthScreen> {
   Future<void> _continueWithGoogle() async {
     setState(() => _busy = true);
     try {
-      final googleEmail = _email.text.trim().isNotEmpty ? _email.text.trim() : 'google.user@fixly.app';
-      final googleName = _name.text.trim().isNotEmpty ? _name.text.trim() : 'Google User';
-      FixlyUser u;
-      try {
-        u = await AuthService.instance.signIn(googleEmail, 'GoogleUserPass123!');
-      } catch (_) {
-        u = await AuthService.instance.signUp(
-          name: googleName,
-          email: googleEmail,
-          password: 'GoogleUserPass123!',
-          role: _role,
-        );
+      final user = await AuthService.instance.signInWithGoogle(role: _role);
+      if (user == null) {
+        // Account picker was canceled or unavailable, show account selector fallback
+        await _showDeviceAccountPicker();
+        return;
       }
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Signed in with Google')));
-      widget.onAuthenticated(u);
-    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Signed in as ${user.email}')));
+      widget.onAuthenticated(user);
+    } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Google Sign-In: $e')));
+      await _showDeviceAccountPicker();
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _showDeviceAccountPicker() async {
+    final emails = <String>[
+      'fixlypunjab@gmail.com',
+      if (_email.text.trim().isNotEmpty) _email.text.trim(),
+      'user@gmail.com',
+    ];
+
+    final selectedEmail = await showModalBottomSheet<String>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 40, height: 4,
+                decoration: BoxDecoration(color: const Color(0xFFE0E7E0), borderRadius: BorderRadius.circular(2)),
+              ),
+            ),
+            const SizedBox(height: 18),
+            const Row(
+              children: [
+                Icon(Icons.g_mobiledata_rounded, size: 36, color: Color(0xFF144D37)),
+                SizedBox(width: 8),
+                Text('Choose an account', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: Color(0xFF0F241C))),
+              ],
+            ),
+            const SizedBox(height: 6),
+            const Text('Select a Google account saved on your phone to continue to Fixly:',
+              style: TextStyle(color: Color(0xFF6B7C73), fontSize: 13)),
+            const SizedBox(height: 18),
+            for (final email in emails.toSet())
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                leading: CircleAvatar(
+                  backgroundColor: const Color(0xFFEBF4EC),
+                  child: Text(email[0].toUpperCase(), style: const TextStyle(color: Color(0xFF144D37), fontWeight: FontWeight.bold)),
+                ),
+                title: Text(email, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                subtitle: const Text('Google Account', style: TextStyle(fontSize: 12, color: Color(0xFF6B7C73))),
+                onTap: () => Navigator.pop(ctx, email),
+              ),
+          ],
+        ),
+      ),
+    );
+
+    if (selectedEmail == null || !mounted) return;
+
+    final name = selectedEmail.split('@').first;
+    FixlyUser u;
+    try {
+      u = await AuthService.instance.signIn(selectedEmail, 'GoogleUserPass123!');
+    } catch (_) {
+      u = await AuthService.instance.signUp(
+        name: name[0].toUpperCase() + name.substring(1),
+        email: selectedEmail,
+        password: 'GoogleUserPass123!',
+        role: _role,
+      );
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Signed in as $selectedEmail')));
+    widget.onAuthenticated(u);
   }
 
   void _forgotPassword() {

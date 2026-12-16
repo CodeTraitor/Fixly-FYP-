@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 
 import '../models/fixly_user.dart';
 import 'local_store.dart';
@@ -29,6 +30,75 @@ class AuthService {
       );
     }
     return LocalStore.instance.currentUser;
+  }
+
+  Future<FixlyUser?> signInWithGoogle({required FixlyRole role}) async {
+    try {
+      final GoogleSignIn googleSignIn = GoogleSignIn(scopes: ['email', 'profile']);
+      final GoogleSignInAccount? googleUser = await googleSignIn.signIn();
+
+      if (googleUser == null) {
+        // User canceled Google account selection
+        return null;
+      }
+
+      final GoogleSignInAuthentication googleAuth = await googleUser.authentication;
+
+      final OAuthCredential credential = GoogleAuthProvider.credential(
+        accessToken: googleAuth.accessToken,
+        idToken: googleAuth.idToken,
+      );
+
+      final cred = await _auth.signInWithCredential(credential);
+      final uid = cred.user!.uid;
+      final email = cred.user!.email ?? googleUser.email;
+      final name = cred.user!.displayName ?? googleUser.displayName ?? email.split('@').first;
+
+      FixlyUser user;
+      try {
+        final doc = await _firestore.collection('users').doc(uid).get();
+        if (doc.exists && doc.data() != null) {
+          final data = doc.data()!;
+          user = FixlyUser(
+            id: uid,
+            name: data['name'] as String? ?? name,
+            email: email,
+            passwordHash: '',
+            role: data['role'] == 'employee' ? FixlyRole.employee : role,
+            department: data['department'] as String?,
+          );
+        } else {
+          user = FixlyUser(
+            id: uid,
+            name: name,
+            email: email,
+            passwordHash: '',
+            role: role,
+          );
+          await _firestore.collection('users').doc(uid).set({
+            'id': uid,
+            'name': name,
+            'email': email,
+            'role': role.name,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        }
+      } catch (e) {
+        user = FixlyUser(
+          id: uid,
+          name: name,
+          email: email,
+          passwordHash: '',
+          role: role,
+        );
+      }
+
+      await LocalStore.instance.signUpWithDirectUser(user);
+      return user;
+    } catch (e) {
+      debugPrint('Google Sign-In Exception: $e');
+      rethrow;
+    }
   }
 
   Future<FixlyUser> signUp({
