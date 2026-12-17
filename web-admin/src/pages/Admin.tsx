@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import type { Navigate } from '../data';
 import {
-  auditLog, complaints, departments, merges, observations, routingRules,
+  auditLog, complaints, merges, observations, routingRules,
 } from '../data';
 import { auth, db } from '../firebase';
 import {
@@ -169,23 +169,84 @@ export function AdminOverview({ navigate }: { navigate: Navigate }) {
 }
 
 export function Departments() {
+  // Live table: the four real departments (staff.ts DEPARTMENTS is the
+  // single source of truth), officers from Firestore `users`
+  // (role == 'officer', matching department), counts from all reports.
+  // There is no city field in the model, so no City column is shown.
+  const { data: allReports, error: reportsError } = useAllReports();
+  const [members, setMembers] = useState<StaffRecord[] | null>(null);
+  const [staffError, setStaffError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+
+  useEffect(() => subscribeStaff(
+    (staff) => { setMembers(staff); setStaffError(null); },
+    (error) => setStaffError(friendlyStaffError(error)),
+  ), []);
+
+  const reportsLoading = !allReports && !reportsError;
+  const staffLoading = !members && !staffError;
+  const rows = DEPARTMENTS.map((name) => {
+    const officers = (members ?? []).filter(
+      (m) => m.role === 'officer' && m.department === name,
+    );
+    const mine = (allReports ?? []).filter((r) => r.department === name);
+    return {
+      name,
+      officers,
+      // Open = not yet citizen-verified; verified this week uses the
+      // history 'verified' entry, falling back to updatedAt.
+      open: reportsLoading ? '…' : mine.filter((r) => r.status !== 'verified').length,
+      verifiedWeek: reportsLoading ? '…' : mine.filter(verifiedThisWeek).length,
+      status: staffLoading ? '…' : officers.length > 0 ? 'Active' : 'No officer',
+    };
+  });
+  const query = search.trim().toLowerCase();
+  const visible = rows.filter((d) => !query
+    || d.name.toLowerCase().includes(query)
+    || d.officers.some((o) => `${o.name} ${o.email}`.toLowerCase().includes(query)));
+  const activeCount = rows.filter((d) => d.status === 'Active').length;
+
   return (
     <>
       <PageHeader title="Departments" subtitle="Municipal departments receiving routed Fixly reports."
         action={<PrimaryButton>Add department</PrimaryButton>} />
       <Panel title="All departments">
-        <Toolbar placeholder="Search departments" filterLabel="All cities" />
+        <Toolbar placeholder="Search departments"
+          searchValue={search} onSearchChange={setSearch} />
+        {reportsError && <p className="notice-error" role="alert">{reportsError}</p>}
+        {staffError && <p className="notice-error" role="alert">{staffError}</p>}
+        {(reportsLoading || staffLoading) && <p className="muted">Loading live departments…</p>}
         <DataTable
           columns={[
             { header: 'Department', render: (d) => <strong>{d.name}</strong> },
-            { header: 'City', render: (d) => d.city },
-            { header: 'Officer', render: (d) => d.officer },
+            {
+              header: 'Officer',
+              render: (d) => {
+                if (staffLoading) return '…';
+                if (d.officers.length === 0) return <span className="muted">Not assigned</span>;
+                const [first, ...rest] = d.officers;
+                return (
+                  <>
+                    {first.name || first.email}
+                    {rest.length > 0 && <span className="muted"> +{rest.length} more</span>}
+                  </>
+                );
+              },
+            },
             { header: 'Open', render: (d) => d.open },
             { header: 'Verified this week', render: (d) => d.verifiedWeek },
-            { header: 'Status', render: (d) => <StatusPill status={d.status} /> },
+            {
+              header: 'Status',
+              render: (d) => (d.status === '…' ? '…' : <StatusPill status={d.status} />),
+            },
           ]}
-          rows={departments}
-          footer={`${departments.length} active departments`} />
+          rows={visible}
+          footer={staffLoading
+            ? `${rows.length} departments`
+            : `${activeCount} active departments`} />
+        {visible.length === 0 && (
+          <p className="muted">No departments match “{search.trim()}”.</p>
+        )}
       </Panel>
     </>
   );
@@ -702,15 +763,32 @@ export function Analytics() {
           )}
         </Panel>
         <Panel title="By department" subtitle="Open complaints share">
-          <ul className="bar-list">
-            {departments.map((d) => (
-              <li key={d.name}>
-                <span>{d.name}</span>
-                <span className="bar"><span style={{ width: `${(d.open / 51) * 100}%` }} /></span>
-                <strong>{d.open}</strong>
-              </li>
-            ))}
-          </ul>
+          {reportsError && <p className="notice-error" role="alert">{reportsError}</p>}
+          {!allReports && !reportsError && <p className="muted">Loading live reports…</p>}
+          {allReports && (() => {
+            // Live open counts (status != verified) per real department;
+            // bar width is relative to the busiest department.
+            const openByDepartment = DEPARTMENTS.map((name) => ({
+              name,
+              open: allReports.filter(
+                (r) => r.department === name && r.status !== 'verified',
+              ).length,
+            }));
+            const maxOpen = Math.max(...openByDepartment.map((d) => d.open), 0);
+            return (
+              <ul className="bar-list">
+                {openByDepartment.map((d) => (
+                  <li key={d.name}>
+                    <span>{d.name}</span>
+                    <span className="bar">
+                      <span style={{ width: `${maxOpen ? (d.open / maxOpen) * 100 : 0}%` }} />
+                    </span>
+                    <strong>{d.open}</strong>
+                  </li>
+                ))}
+              </ul>
+            );
+          })()}
         </Panel>
       </div>
     </>

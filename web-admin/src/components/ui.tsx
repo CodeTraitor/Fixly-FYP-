@@ -27,14 +27,20 @@ export function Panel({ title, subtitle, children, className = '' }: {
   );
 }
 
-export function Toolbar({ placeholder, filterLabel }: { placeholder: string; filterLabel: string }) {
+export function Toolbar({ placeholder, filterLabel, searchValue, onSearchChange }: {
+  placeholder: string;
+  filterLabel?: string;
+  searchValue?: string;
+  onSearchChange?: (value: string) => void;
+}) {
   return (
     <div className="toolbar">
       <label className="search">
         <Icon name="search" size={17} />
-        <input type="search" placeholder={placeholder} aria-label={placeholder} />
+        <input type="search" placeholder={placeholder} aria-label={placeholder}
+          value={searchValue} onChange={(e) => onSearchChange?.(e.target.value)} />
       </label>
-      <button type="button" className="filter-btn">⌄ {filterLabel}</button>
+      {filterLabel && <button type="button" className="filter-btn">⌄ {filterLabel}</button>}
     </div>
   );
 }

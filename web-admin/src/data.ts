@@ -14,25 +14,10 @@ export interface Route {
 
 export type Navigate = (route: Route) => void;
 
-// Admin overview metrics/chart are live (pages/Admin.tsx, computed from
-// all reports); only the pages below still use mock data.
-
-export interface Department {
-  name: string;
-  city: string;
-  open: number;
-  inProgress: number;
-  verifiedWeek: number;
-  status: string;
-  officer: string;
-}
-
-export const departments: Department[] = [
-  { name: 'Roads Department', city: 'Lahore', open: 51, inProgress: 12, verifiedWeek: 24, status: 'Active', officer: 'Nadia Raza' },
-  { name: 'Sanitation', city: 'Lahore', open: 36, inProgress: 15, verifiedWeek: 19, status: 'Active', officer: 'Imran Khalid' },
-  { name: 'Street Lighting', city: 'Lahore', open: 29, inProgress: 10, verifiedWeek: 15, status: 'Active', officer: 'Ayesha Noor' },
-  { name: 'Water & Sewerage', city: 'Lahore', open: 26, inProgress: 8, verifiedWeek: 11, status: 'Active', officer: 'Omar Farooq' },
-];
+// Admin overview metrics/chart and the departments table are live
+// (pages/Admin.tsx, computed from all reports + staff accounts, with
+// department names from staff.ts DEPARTMENTS); only the pages below
+// still use mock data.
 
 export interface StaffMember {
   id: string;
