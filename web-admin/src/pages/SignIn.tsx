@@ -66,7 +66,7 @@ export default function SignIn({ notice, clearNotice }: {
           <label>
             Email
             <input type="email" required autoComplete="email"
-              placeholder="nadia.raza@roads.fixly.pk" disabled={submitting}
+              placeholder="Enter work email" disabled={submitting}
               value={email} onChange={(e) => setEmail(e.target.value)} />
           </label>
           <label>

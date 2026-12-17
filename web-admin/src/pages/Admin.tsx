@@ -199,13 +199,13 @@ export function StaffAccess({ navigate }: { navigate: Navigate }) {
             }
           }}>
             <label>Full name
-              <input required autoComplete="off" placeholder="Nadia Raza"
+              <input required autoComplete="off" placeholder="Enter full name"
                 disabled={creating} value={name}
                 onChange={(e) => setName(e.target.value)} />
             </label>
             <label>Email
               <input type="email" required autoComplete="off"
-                placeholder="nadia.raza@roads.fixly.pk" disabled={creating}
+                placeholder="Enter work email" disabled={creating}
                 value={email} onChange={(e) => setEmail(e.target.value)} />
             </label>
             <label>Role
