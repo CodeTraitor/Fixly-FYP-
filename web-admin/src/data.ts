@@ -14,18 +14,8 @@ export interface Route {
 
 export type Navigate = (route: Route) => void;
 
-export const adminMetrics = [
-  { label: 'Open complaints', value: 142, note: 'Across 4 active departments', strong: true },
-  { label: 'AI reviews pending', value: 18, note: 'Confidence at or below 45%' },
-  { label: 'Automatic merges', value: 9, note: 'Same issue within 100 m' },
-  { label: 'Escalations', value: 6, note: '3 need action today' },
-];
-
-export const adminSeries = {
-  labels: ['19 Nov', '20 Nov', '21 Nov', '22 Nov', '23 Nov', '24 Nov', '25 Nov'],
-  primary: [47, 53, 46, 61, 66, 74, 67],
-  secondary: [28, 33, 27, 41, 44, 49, 42],
-};
+// Admin overview metrics/chart are live (pages/Admin.tsx, computed from
+// all reports); only the pages below still use mock data.
 
 export interface Department {
   name: string;

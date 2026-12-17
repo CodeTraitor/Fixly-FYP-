@@ -74,6 +74,12 @@ export interface LiveReport {
   updatedAt: Date | null;
   history: ReportHistoryEntry[];
   photoUrl: string | null;
+  /**
+   * Duplicate reports absorbed into this one by deduplication.
+   * The mobile app does not write this yet (dedup is a later chunk),
+   * so it is 0 until then — never estimated.
+   */
+  mergedCount: number;
 }
 
 /** A field employee from `users/{uid}` (role == 'employee'). */
@@ -154,6 +160,9 @@ export function parseReport(id: string, data: Record<string, unknown>): LiveRepo
     updatedAt: toDate(data.updatedAt),
     history: parseHistory(data.history),
     photoUrl: asNullableString(data.photoUrl),
+    mergedCount: typeof data.mergedCount === 'number' && data.mergedCount > 0
+      ? Math.floor(data.mergedCount)
+      : 0,
   };
 }
 

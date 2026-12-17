@@ -2,8 +2,7 @@ import { useEffect, useState } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import type { Navigate } from '../data';
 import {
-  adminMetrics, adminSeries, auditLog, complaints, departments, merges,
-  observations, routingRules,
+  auditLog, complaints, departments, merges, observations, routingRules,
 } from '../data';
 import { auth, db } from '../firebase';
 import {
@@ -33,6 +32,36 @@ function verifiedThisWeek(report: LiveReport): boolean {
   return verifiedAt !== null && verifiedAt.getTime() >= weekAgo;
 }
 
+function sameDay(a: Date, b: Date): boolean {
+  return a.getFullYear() === b.getFullYear()
+    && a.getMonth() === b.getMonth()
+    && a.getDate() === b.getDate();
+}
+
+/**
+ * Daily volume for the last 7 days (today last), zero-filled.
+ * Primary = reports received that day (createdAt);
+ * secondary = reports verified that day (history entry, else updatedAt).
+ */
+function lastSevenDaysSeries(reports: LiveReport[]) {
+  const labels: string[] = [];
+  const primary: number[] = [];
+  const secondary: number[] = [];
+  const today = new Date();
+  for (let offset = 6; offset >= 0; offset -= 1) {
+    const day = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset);
+    labels.push(day.toLocaleDateString([], { day: 'numeric', month: 'short' }));
+    primary.push(reports.filter((r) => r.createdAt && sameDay(r.createdAt, day)).length);
+    secondary.push(reports.filter((r) => {
+      if (r.status !== 'verified') return false;
+      const verifiedAt = [...r.history].reverse()
+        .find((h) => h.status === 'verified')?.at ?? r.updatedAt;
+      return verifiedAt !== null && sameDay(verifiedAt, day);
+    }).length);
+  }
+  return { labels, primary, secondary };
+}
+
 export function AdminOverview({ navigate }: { navigate: Navigate }) {
   const icons = ['report', 'bolt', 'copy', 'alert'];
   // Department activity is live: admins may read every report, so count
@@ -55,10 +84,37 @@ export function AdminOverview({ navigate }: { navigate: Navigate }) {
       status: 'Active',
     };
   });
+  // Live overview metrics, computed from every report (admins may read
+  // them all). Definitions:
+  // - Open complaints: not yet citizen-verified.
+  // - AI reviews pending: status 'submitted' — received but not yet
+  //   assigned/reviewed. There is no aiReview field in the model yet;
+  //   when the AI review chunk lands, count from that field instead.
+  // - Automatic merges: duplicates absorbed (mergedCount). Dedup does
+  //   not write mergedCount yet, so this is honestly 0 until it does.
+  // - Escalated complaints: status 'reopened' (citizen/officer sent the
+  //   repair back).
+  const reports = allReports ?? [];
+  const loading = !allReports && !reportsError;
+  const count = (value: number) => (loading ? '…' : value);
+  const aiReviewsPending = reports.filter((r) => r.status === 'submitted').length;
+  const automaticMerges = reports.reduce((sum, r) => sum + r.mergedCount, 0);
+  const escalated = reports.filter((r) => r.status === 'reopened').length;
+  const adminMetrics = [
+    {
+      label: 'Open complaints',
+      value: count(reports.filter((r) => r.status !== 'verified').length),
+      note: `Across ${departmentNames.length} departments`,
+      strong: true,
+    },
+    { label: 'AI reviews pending', value: count(aiReviewsPending), note: 'Submitted, awaiting review' },
+    { label: 'Automatic merges', value: count(automaticMerges), note: 'Duplicates absorbed by dedup' },
+    { label: 'Escalations', value: count(escalated), note: 'Reopened after repair' },
+  ];
   const activity = [
-    { icon: 'bolt', title: 'AI reviews pending', note: 'Two approvals required', count: 18, page: 'ai-review' },
-    { icon: 'copy', title: 'Automatic merges', note: 'See score increases', count: 9, page: 'merges' },
-    { icon: 'alert', title: 'Escalated complaints', note: 'Review overdue or disputed cases', count: 6, page: 'complaints' },
+    { icon: 'bolt', title: 'AI reviews pending', note: 'Submitted, awaiting review', count: count(aiReviewsPending), page: 'ai-review' },
+    { icon: 'copy', title: 'Automatic merges', note: 'Duplicates absorbed by dedup', count: count(automaticMerges), page: 'merges' },
+    { icon: 'alert', title: 'Escalated complaints', note: 'Reopened after repair', count: count(escalated), page: 'complaints' },
   ];
   return (
     <>
@@ -69,8 +125,13 @@ export function AdminOverview({ navigate }: { navigate: Navigate }) {
         {adminMetrics.map((m, i) => <MetricCard key={m.label} {...m} icon={icons[i]} />)}
       </div>
       <div className="split-2-1">
-        <Panel title="Reports received" subtitle="Daily volume across all departments">
-          <Chart {...adminSeries} />
+        <Panel title="Reports received" subtitle="Daily volume across all departments, last 7 days">
+          {reportsError && <p className="notice-error" role="alert">{reportsError}</p>}
+          {loading && <p className="muted">Loading live reports…</p>}
+          {allReports && <Chart {...lastSevenDaysSeries(allReports)} />}
+          {allReports && allReports.length === 0 && (
+            <p className="muted">No reports yet — citizen reports will appear here as they arrive.</p>
+          )}
         </Panel>
         <Panel title="Review and merge activity" subtitle="Review pending items and see automatic merges">
           <ul className="activity-list">
@@ -621,6 +682,7 @@ export function EscalationDetail({ navigate, id }: { navigate: Navigate; id?: st
 }
 
 export function Analytics() {
+  const { data: allReports, error: reportsError } = useAllReports();
   return (
     <>
       <PageHeader title="Analytics" subtitle="System-wide reporting, review, and resolution trends." />
@@ -631,8 +693,13 @@ export function Analytics() {
         <MetricCard label="Median resolution" value="3.2 days" note="Report to verified closure" icon="clock" />
       </div>
       <div className="split-2-1">
-        <Panel title="Reports received" subtitle="Daily volume across all departments">
-          <Chart {...adminSeries} />
+        <Panel title="Reports received" subtitle="Daily volume across all departments, last 7 days">
+          {reportsError && <p className="notice-error" role="alert">{reportsError}</p>}
+          {!allReports && !reportsError && <p className="muted">Loading live reports…</p>}
+          {allReports && <Chart {...lastSevenDaysSeries(allReports)} />}
+          {allReports && allReports.length === 0 && (
+            <p className="muted">No reports yet — citizen reports will appear here as they arrive.</p>
+          )}
         </Panel>
         <Panel title="By department" subtitle="Open complaints share">
           <ul className="bar-list">
