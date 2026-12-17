@@ -1,97 +1,99 @@
-# Fixly Operations Portal — Department + System Admin
+# Fixly Web Admin
 
-A single responsive **React + TypeScript + Vite** web application with two role-specific workspaces:
+Department and system-administration dashboards for Fixly, the AI-powered
+civic issue detection, deduplication, and routing platform for Punjab.
+Built with React + TypeScript + Vite, matching the project wireframe dashboards (screens web-01 … web-23).
 
-- **Department Dashboard** (preserved from the existing project)
-- **System Admin Dashboard** (added in this revision)
-
-> **Demo status:** This project uses `localStorage` and sample sign-in forms so it can be explored before Firebase integration. Do **not** use these client-side demo controls as real authentication or access control.
-
-## Start locally
-
-Requirements: Node.js 20+ and npm.
+## Run it
 
 ```bash
+cd web-admin
 npm install
 npm run dev
 ```
 
-Open the local address printed by Vite, normally `http://localhost:5173`.
+Then open the URL Vite prints (usually http://localhost:5173) and sign in
+with a dashboard account (see below).
 
-For a production build:
+Production build:
 
 ```bash
 npm run build
 npm run preview
 ```
 
-## Start-up and user flow
+## Firebase
 
-1. Choose **Department Dashboard** or **System Admin Dashboard** on the entry screen.
-2. Both demo login forms accept a syntactically valid email and a password with six or more characters. These inputs do not authenticate anyone.
-3. Use the Department Portal to create staff, generate employee IDs, assign complaints and verify repairs.
-4. Return to workspace selection, then open Admin to inspect the same employees/complaints.
-5. The Admin Dashboard can create departments, manage staff statuses, configure locality/category routing records, register/pause dashcam devices, review new AI-originated cases, inspect all cases, see basic analytics and read the demo audit log.
+Connected to Firebase project **fixly-691c0** (Spark/free plan only — never
+Blaze; no Cloud Storage, no Cloud Functions). Configuration is in
+`src/firebase.ts`, which exports `auth` (Firebase Authentication) and `db`
+(Cloud Firestore).
 
-### Demo state and synchronization
+Sign-in is real email/password authentication. After sign-in the app reads
+the account's Firestore `users/{uid}` document and routes by its `role`:
 
-- Department operations are stored under `fixly-department-react-demo-v1`.
-- Admin configuration is stored under `fixly-admin-config-demo-v1`.
-- Data survives refresh in the same browser via `localStorage`.
-- Switching between workspaces remounts each dashboard so it reads the latest shared local data.
-- These records **do not sync to the Flutter app or Firebase**.
-- A newly added department will appear in the department demo login selector, but creating a new department does not provision real officer authentication or backend routing.
+- `admin` → administration workspace
+- `officer` / `employee` → department workspace
+- `citizen`, or no `users/{uid}` document → signed back out with
+  "This account does not have dashboard access"
 
-## Existing department features preserved
+The session persists: reloading while signed in with a valid role goes
+straight to the workspace. Sign out in the sidebar ends the Firebase
+session.
 
-- Department-scoped complaint lists and overview
-- Registration of field employees
-- Unique demonstration employee IDs of the form `FX-RD-2026-0003`
-- Employee active/suspended management
-- Search, staff directory and CSV export
-- Assignment of complaints to active employees from the same department
-- Repair proof reference and department approval/rework actions
+### Accounts
 
-## New System Admin features
+There is no public sign-up. Dashboard accounts are created by the
+administrator in the Firebase console (Authentication → Add user, then a
+matching `users/{uid}` document with `name`, `email`, `role`, and
+`department` for officers/employees). Full steps, including first-admin
+bootstrap and deploying the security rules, are in
+[`../firebase/README.md`](../firebase/README.md).
 
-| Section | Actions |
-|---|---|
-| Overview | Metrics, recent complaints, quick navigation |
-| Departments | Add and activate/deactivate departments |
-| All Employees | Search employees from all departments, suspend/reactivate |
-| Routing Rules | Add and enable/disable category-to-locality-to-department mappings |
-| Vehicles & Dashcams | Register devices and pause/reactivate them |
-| Detection Review | Review new dashcam candidates and record demo decisions |
-| All Complaints | Search and inspect all departmental complaints |
-| Analytics | Counts, complaint-source breakdown and basic charts |
-| Audit Log | Log major admin operations, restore initial admin demo data |
+### Local emulators
 
-### Important limitations
+To develop against local Auth/Firestore emulators instead of the live
+project, from the repo root:
 
-- No live Firebase Authentication, Firestore, Storage or Functions integration.
-- Generated employee IDs are **identifiers, never passwords**. In production, issue IDs via a trusted backend transaction and link them to approved Firebase Authentication accounts.
-- Admin role and department scope are simulated in the browser and not enforced by a server.
-- The admin review actions are local demonstrations. A real system needs explicit moderation/rejection states, provenance and permissions.
-- Device registration does not establish genuine hardware trust, and cannot remotely control physical cameras.
-- The analytics data comes from local sample records.
-- Real AI detection and uploads are outside this web app and belong to the Fixly phone detection pipeline.
+```bash
+firebase emulators:start --only auth,firestore
+```
 
-## Next production integration
+then run the web app with:
 
-Adapt this to the existing Fixly Firebase schema and backend callable operations; do not replace the existing backend with local browser logic. Recommended API boundaries:
+```bash
+VITE_FIREBASE_EMULATORS=true npm run dev
+```
 
-- `department.createEmployee` / `staff.getByDepartment` with backend-generated unique employee ID
-- `complaints.getScoped` / `complaints.assign` / `complaints.verifyRepair`
-- `admin.createDepartment` / `admin.setAccountAccess`
-- `admin.saveRoutingRule` / `admin.registerDevice` / `admin.reviewDetection`
-- Auth-bound security checks, audit logging, pagination and explicit errors
+## Structure
 
-## Testing performed
+```text
+web-admin/
+├── index.html
+├── src/
+│   ├── main.tsx            Entry point
+│   ├── App.tsx             Auth session + routing between workspaces/pages
+│   ├── firebase.ts         Firebase config; exports auth + db, role helpers
+│   ├── data.ts             Mock data (reports, departments, reviews, …)
+│   ├── styles.css          Design system (dark green / lime / paper)
+│   ├── components/         Sidebar, MetricCard, DataTable, StatusPill,
+│   │                       Chart (SVG), MapPanel (SVG placeholder), ui helpers
+│   └── pages/
+│       ├── SignIn.tsx      Firebase email/password sign-in
+│       ├── Department.tsx  Overview, reports, details, assignment,
+│       │                   maintenance map, employees, repair verification
+│       └── Admin.tsx       Overview, departments, staff & access, locality
+│                           routing, AI review (two approvals), merge history,
+│                           complaints/escalations, analytics, audit log
+```
 
-- TypeScript/JSX source syntax transpilation: **passed**.
-- `npm install`: **timed out in the build environment**.
-- Full `tsc` and Vite build, interactive browser QA: **not verified**.
+## Status
 
-## Design references
-
-The user's four Python wireframe files under their Windows `C:\Users\DELL\Documents\semester 7th\FYP` were not available in this environment, so the existing departmental dashboard styling was preserved and extended.
+Firebase Auth + Firestore are wired for sign-in, role-based workspace
+routing, live reports (`src/reports.ts` — department-scoped for officers/
+employees, all reports for admin) and live staff accounts (`src/staff.ts` —
+create/edit/disable from the admin panel). Some admin reference content
+(departments, routing, AI review, analytics, audit) is still mock data in
+`src/data.ts` mirroring the wireframes; real maps and evidence photos land
+with the next backend steps. The map and evidence images are SVG/CSS
+placeholders — no external map, chart, or font dependencies.

@@ -2,202 +2,700 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:uuid/uuid.dart';
 
-import '../../core/palette.dart';
-import '../../models/fixly_report.dart';
-import '../../models/fixly_user.dart';
+import '../../models/repair_task.dart';
+import '../../models/report.dart';
+import '../../services/auth_service.dart';
 import '../../services/local_store.dart';
-import '../../widgets/fixly_brand.dart';
+import '../../services/location_service.dart';
+import '../../services/report_service.dart';
+import '../../core/theme.dart';
+import '../../widgets/fixly_widgets.dart';
+import '../auth/auth_screens.dart';
 
+/// Employee shell with Tasks / Account bottom navigation.
 class EmployeeShell extends StatefulWidget {
-  const EmployeeShell({super.key,required this.user,required this.onLogout});
-  final FixlyUser user;
-  final Future<void> Function() onLogout;
+  const EmployeeShell({
+    super.key,
+    this.authService,
+    this.profile,
+    this.reportService,
+    this.locationService,
+    this.localStore,
+  });
+
+  final AuthService? authService;
+  final AuthUserProfile? profile;
+
+  /// When injected with [profile], tasks are live reports assigned
+  /// to this employee; otherwise the shell shows mock tasks.
+  final ReportService? reportService;
+  final LocationService? locationService;
+
+  /// Retained repair-proof evidence (live app).
+  final LocalStore? localStore;
 
   @override
   State<EmployeeShell> createState() => _EmployeeShellState();
 }
 
 class _EmployeeShellState extends State<EmployeeShell> {
-  int _tab=0;
+  int _index = 0;
 
   @override
-  Widget build(BuildContext context)=>Scaffold(
-    body:SafeArea(child:IndexedStack(index:_tab,children:[
-      _tasks(showCompleted:false),
-      _tasks(showCompleted:true),
-      _account(),
-    ])),
-    bottomNavigationBar:NavigationBar(selectedIndex:_tab,
-      onDestinationSelected:(i)=>setState(()=>_tab=i),
-      destinations:const [
-        NavigationDestination(icon:Icon(Icons.work_outline),label:'Tasks'),
-        NavigationDestination(icon:Icon(Icons.task_alt_outlined),label:'Completed'),
-        NavigationDestination(icon:Icon(Icons.person_outline),label:'Account'),
-      ]),
-  );
-
-  Future<void> _open(FixlyReport report) async {
-    await Navigator.push(context,MaterialPageRoute(builder:(_)=>EmployeeTaskPage(report:report)));
-    if(mounted)setState((){});
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: IndexedStack(
+        index: _index,
+        children: [
+          EmployeeTasksScreen(
+            reportService: widget.reportService,
+            profile: widget.profile,
+            localStore: widget.localStore,
+          ),
+          EmployeeAccountScreen(
+            authService: widget.authService,
+            profile: widget.profile,
+            reportService: widget.reportService,
+            locationService: widget.locationService,
+            localStore: widget.localStore,
+          ),
+        ],
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _index,
+        onDestinationSelected: (i) => setState(() => _index = i),
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.assignment_outlined),
+            selectedIcon: Icon(Icons.assignment),
+            label: 'Tasks',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.person_outline),
+            selectedIcon: Icon(Icons.person),
+            label: 'Account',
+          ),
+        ],
+      ),
+    );
   }
-
-  Widget _tasks({required bool showCompleted}) {
-    // DEVELOPMENT ONLY: All local citizen captures are visible here so both
-    // interfaces can be evaluated on one phone. Production must use department-
-    // scoped, server-authorized assignments instead.
-    final reports=LocalStore.instance.reports.where((r)=>
-      showCompleted ? r.status==ReportStatus.resolved : r.status!=ReportStatus.resolved).toList();
-    return ListView(padding:const EdgeInsets.fromLTRB(20,22,20,28),children:[
-      const FixlyBrand(),
-      const SizedBox(height:26),
-      Text(showCompleted?'Completed work':'Field worker dashboard',
-        style:const TextStyle(fontSize:26,fontWeight:FontWeight.w800,color:FixlyColors.ink)),
-      const SizedBox(height:8),
-      Text(showCompleted?'Tasks with uploaded proof':'Welcome, ${widget.user.name}. Review assigned work and upload repair evidence.',
-        style:const TextStyle(color:FixlyColors.muted)),
-      const SizedBox(height:18),
-      Card(child:Padding(padding:const EdgeInsets.all(18),child:Row(children:[
-        Container(padding:const EdgeInsets.all(12),decoration:BoxDecoration(
-          color:const Color(0xFFEEF3FF),borderRadius:BorderRadius.circular(14)),
-          child:const Icon(Icons.assignment_outlined,color:FixlyColors.blue,size:30)),
-        const SizedBox(width:15),
-        Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Text('${reports.length}',style:const TextStyle(fontSize:28,fontWeight:FontWeight.w800)),
-          Text(showCompleted?'Completed':'Available demo cases',style:const TextStyle(color:FixlyColors.muted)),
-        ]),
-      ]))),
-      const SizedBox(height:17),
-      if(reports.isEmpty)const Card(child:Padding(padding:EdgeInsets.all(28),child:Center(child:Text('No tasks available yet.')))),
-      for(final r in reports)Padding(padding:const EdgeInsets.only(bottom:11),child:Card(
-        child:InkWell(onTap:()=>_open(r),borderRadius:BorderRadius.circular(20),
-          child:Padding(padding:const EdgeInsets.all(14),child:Row(children:[
-            ClipRRect(borderRadius:BorderRadius.circular(13),child:Image.file(File(r.evidencePath),
-              width:70,height:70,fit:BoxFit.cover,
-              errorBuilder:(_,__,___)=>const SizedBox(width:70,height:70,child:Icon(Icons.image_not_supported_outlined)))),
-            const SizedBox(width:12),
-            Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-              Text(r.category??'Unclassified evidence',style:const TextStyle(fontWeight:FontWeight.w800)),
-              const SizedBox(height:5),
-              Text(r.status.label,style:const TextStyle(color:FixlyColors.blue,fontWeight:FontWeight.w700,fontSize:12)),
-              const SizedBox(height:5),
-              Text(r.id.substring(0,8).toUpperCase(),style:const TextStyle(color:FixlyColors.muted,fontSize:11)),
-            ])),
-            const Icon(Icons.chevron_right,color:FixlyColors.muted),
-          ]))),
-      )),
-      const SizedBox(height:14),
-      const Text('Demo only: this screen displays locally saved captures. Actual employee assignments and departmental permissions require Firebase integration.',
-        style:TextStyle(fontSize:12,color:FixlyColors.muted)),
-    ]);
-  }
-
-  Widget _account()=>ListView(padding:const EdgeInsets.all(22),children:[
-    const Text('Employee account',style:TextStyle(fontSize:25,fontWeight:FontWeight.w800)),
-    const SizedBox(height:20),
-    Card(child:Padding(padding:const EdgeInsets.all(18),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-      Text(widget.user.name,style:const TextStyle(fontSize:19,fontWeight:FontWeight.w800)),
-      const SizedBox(height:6),Text(widget.user.email),
-      const SizedBox(height:8),Text(widget.user.department??'No department',style:const TextStyle(color:FixlyColors.muted)),
-    ]))),
-    const SizedBox(height:20),
-    OutlinedButton.icon(onPressed:widget.onLogout,icon:const Icon(Icons.logout),label:const Text('Sign out')),
-  ]);
 }
 
-class EmployeeTaskPage extends StatefulWidget {
-  const EmployeeTaskPage({super.key,required this.report});
-  final FixlyReport report;
-  @override State<EmployeeTaskPage> createState()=>_EmployeeTaskPageState();
+class EmployeeTasksScreen extends StatefulWidget {
+  const EmployeeTasksScreen({
+    super.key,
+    this.reportService,
+    this.profile,
+    this.localStore,
+  });
+
+  final ReportService? reportService;
+  final AuthUserProfile? profile;
+  final LocalStore? localStore;
+
+  @override
+  State<EmployeeTasksScreen> createState() => _EmployeeTasksScreenState();
 }
 
-class _EmployeeTaskPageState extends State<EmployeeTaskPage> {
-  late FixlyReport report;
-  File? _proof;
-  final _note=TextEditingController();
-  bool _saving=false;
+class _EmployeeTasksScreenState extends State<EmployeeTasksScreen> {
+  String _tab = 'Assigned';
+  int _retryCount = 0;
+
+  bool get _live => widget.reportService != null && widget.profile != null;
 
   @override
-  void initState(){super.initState();report=widget.report;}
-  @override
-  void dispose(){_note.dispose();super.dispose();}
-
-  Future<void> _pickProof(ImageSource source)async{
-    try{
-      final image=await ImagePicker().pickImage(source:source,imageQuality:85,maxWidth:1800);
-      if(!mounted||image==null)return;
-      setState(()=>_proof=File(image.path));
-    }catch(e){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('Could not get proof image: $e')));}
+  Widget build(BuildContext context) {
+    if (!_live) return _buildMock();
+    return StreamBuilder<List<Report>>(
+      key: ValueKey(_retryCount),
+      stream: widget.reportService!.watchEmployeeTasks(widget.profile!.uid),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return _buildLive(
+            const [],
+            error:
+                'Could not load your tasks. '
+                'Check your connection and try again.',
+          );
+        }
+        if (!snapshot.hasData) {
+          return const SafeArea(
+            child: Center(child: CircularProgressIndicator()),
+          );
+        }
+        return _buildLive(snapshot.data!);
+      },
+    );
   }
 
-  Future<void> _update(ReportStatus status)async{
-    if(status==ReportStatus.resolved&&_proof==null&&report.resolutionProofPath==null){
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Upload repair proof before resolving this task.')));
+  Widget _header(String subtitle) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const FixlyLogo(),
+        const SizedBox(height: 28),
+        SectionHeader(title: 'Assigned tasks', subtitle: subtitle),
+        const SizedBox(height: 22),
+        FixlyTabs(
+          labels: const ['Assigned', 'In progress', 'Completed'],
+          selected: _tab,
+          onChanged: (tab) => setState(() => _tab = tab),
+        ),
+        const SizedBox(height: 18),
+      ],
+    );
+  }
+
+  Widget _empty() {
+    return const Padding(
+      padding: EdgeInsets.symmetric(vertical: 48),
+      child: Text(
+        'No tasks here yet.',
+        textAlign: TextAlign.center,
+        style: TextStyle(color: FixlyColors.sub),
+      ),
+    );
+  }
+
+  Widget _buildMock() {
+    final tasks = mockTasks.where((t) => t.status.tab == _tab).toList();
+    return SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.all(24),
+        children: [
+          _header('Roads Department'),
+          if (tasks.isEmpty)
+            _empty()
+          else
+            for (final task in tasks) ...[
+              _TaskCard(
+                title: '${task.title} · ${task.id}',
+                locationLabel: task.locationLabel,
+                pill: StatusPill.forTask(task.status),
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => TaskDetailsScreen(task: task),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 14),
+            ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLive(List<Report> allTasks, {String? error}) {
+    final tasks = allTasks.where((r) => r.status.taskTab == _tab).toList();
+    final department = allTasks.isEmpty ? null : allTasks.first.department;
+    return SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.all(24),
+        children: [
+          _header(department ?? 'Reports assigned to you'),
+          if (error != null) ...[
+            InfoBanner(
+              title: 'Tasks unavailable',
+              body: error,
+              icon: Icons.error_outline,
+              warning: true,
+            ),
+            const SizedBox(height: 12),
+            SecondaryButton(
+              label: 'Try again',
+              onPressed: () => setState(() => _retryCount++),
+            ),
+          ] else if (tasks.isEmpty)
+            _empty()
+          else
+            for (final report in tasks) ...[
+              _TaskCard(
+                title:
+                    'Repair ${report.category.toLowerCase()}'
+                    ' · ${report.shortId}',
+                locationLabel: report.locationLabel,
+                pill: StatusPill.forReport(report.status),
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => TaskDetailsScreen(
+                        report: report,
+                        reportService: widget.reportService,
+                        profile: widget.profile,
+                        localStore: widget.localStore,
+                      ),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 14),
+            ],
+        ],
+      ),
+    );
+  }
+}
+
+class _TaskCard extends StatelessWidget {
+  const _TaskCard({
+    required this.title,
+    required this.locationLabel,
+    required this.pill,
+    required this.onTap,
+  });
+
+  final String title;
+  final String locationLabel;
+  final StatusPill pill;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(22),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(22),
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: FixlyColors.line),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SizedBox(
+                width: 84,
+                child: RoadPlaceholder(height: 104, borderRadius: 16),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: Theme.of(context).textTheme.titleMedium),
+                    const SizedBox(height: 4),
+                    Text(
+                      locationLabel,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 12),
+                    pill,
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right, color: FixlyColors.sub),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Task details with start-repair and repair-proof actions.
+///
+/// With a real [report] plus [reportService]/[profile], the actions
+/// write status + history to Firestore: start repair ->
+/// `in_progress`, attach a real repair-proof photo (kept on device
+/// with its hash noted in history; Spark has no Storage) and submit
+/// -> `awaiting_verification`. With a mock [task] the actions only
+/// change local state, as in the interface build.
+class TaskDetailsScreen extends StatefulWidget {
+  const TaskDetailsScreen({
+    super.key,
+    this.task,
+    this.report,
+    this.reportService,
+    this.profile,
+    this.localStore,
+  }) : assert(task != null || report != null);
+
+  final RepairTask? task;
+  final Report? report;
+  final ReportService? reportService;
+  final AuthUserProfile? profile;
+  final LocalStore? localStore;
+
+  @override
+  State<TaskDetailsScreen> createState() => _TaskDetailsScreenState();
+}
+
+class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
+  late ReportStatus _status =
+      widget.report?.status ??
+      switch (widget.task!.status) {
+        TaskStatus.assigned => ReportStatus.assigned,
+        TaskStatus.inProgress => ReportStatus.inProgress,
+        TaskStatus.awaitingVerification => ReportStatus.awaitingVerification,
+        TaskStatus.verified => ReportStatus.verified,
+      };
+  bool _proofAttached = false;
+  File? _proofFile;
+  String? _proofHash;
+  bool _busy = false;
+  String? _error;
+
+  bool get _live =>
+      widget.report != null &&
+      widget.reportService != null &&
+      widget.profile != null;
+
+  /// Attaches repair proof. Live mode picks a real photo (camera or
+  /// gallery), retains it on device and hashes it; mock mode keeps
+  /// the placeholder behaviour.
+  Future<void> _attachProof() async {
+    if (!_live) {
+      setState(() => _proofAttached = true);
       return;
     }
-    setState(()=>_saving=true);
-    try{
-      String? path=report.resolutionProofPath;
-      if(_proof!=null){
-        path=await LocalStore.instance.retainEvidence(_proof!.path,'proof_${const Uuid().v4()}');
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.camera_alt_outlined),
+              title: const Text('Take repair photo'),
+              onTap: () => Navigator.of(sheetContext).pop(ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_outlined),
+              title: const Text('Choose from gallery'),
+              onTap: () => Navigator.of(sheetContext).pop(ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+    try {
+      final image = await ImagePicker().pickImage(
+        source: source,
+        imageQuality: 82,
+        maxWidth: 1800,
+      );
+      if (image == null || !mounted) return;
+      var path = image.path;
+      String? hash;
+      final store = widget.localStore;
+      if (store != null) {
+        path = await store.retainEvidence(path, 'proof-${widget.report!.id}');
+        hash = await store.hashEvidence(path);
       }
-      report=report.copyWith(status:status,resolutionProofPath:path,resolutionNote:_note.text.trim());
-      await LocalStore.instance.updateReport(report);
-      if(!mounted)return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('Task updated: ${status.label}')));
-      Navigator.pop(context,true);
-    }catch(e){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('Could not update task: $e')));}
-    finally{if(mounted)setState(()=>_saving=false);}
+      if (!mounted) return;
+      setState(() {
+        _proofAttached = true;
+        _proofFile = File(path);
+        _proofHash = hash;
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Could not attach proof: $e')));
+      }
+    }
+  }
+
+  String get _title {
+    final report = widget.report;
+    if (report != null) {
+      return 'Repair ${report.category.toLowerCase()} · ${report.shortId}';
+    }
+    return '${widget.task!.title} · ${widget.task!.id}';
+  }
+
+  Future<void> _setStatus(ReportStatus status, String note) async {
+    if (!_live) {
+      setState(() => _status = status);
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final profile = widget.profile!;
+      await widget.reportService!.updateStatus(
+        id: widget.report!.id,
+        status: status,
+        by: profile.name.isEmpty ? profile.uid : profile.name,
+        note: note,
+      );
+      if (mounted) setState(() => _status = status);
+    } on ReportException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Something went wrong. Please try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
-  Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(title:const Text('Task details')),
-    body:ListView(padding:const EdgeInsets.all(20),children:[
-      ClipRRect(borderRadius:BorderRadius.circular(20),child:Image.file(File(report.evidencePath),
-        height:240,fit:BoxFit.cover)),
-      const SizedBox(height:20),
-      Text(report.category??'Issue awaiting AI identification',
-        style:const TextStyle(fontSize:23,fontWeight:FontWeight.w800)),
-      const SizedBox(height:7),
-      Text(report.status.label,style:const TextStyle(color:FixlyColors.blue,fontWeight:FontWeight.w700)),
-      const SizedBox(height:10),
-      if(report.latitude!=null)Text('Approximate GPS: ${report.latitude!.toStringAsFixed(5)}, ${report.longitude!.toStringAsFixed(5)}'),
-      if(report.description.isNotEmpty)Padding(padding:const EdgeInsets.only(top:10),child:Text(report.description)),
-      const SizedBox(height:20),
-      const Divider(),
-      const SizedBox(height:14),
-      const Text('Repair progress',style:TextStyle(fontSize:19,fontWeight:FontWeight.w800)),
-      const SizedBox(height:8),
-      const Text('A photograph of the completed repair is mandatory before you can mark this task resolved.',
-        style:TextStyle(color:FixlyColors.muted)),
-      const SizedBox(height:14),
-      TextField(controller:_note,maxLines:3,
-        decoration:const InputDecoration(labelText:'Progress or repair note (optional)')),
-      const SizedBox(height:14),
-      Row(children:[
-        Expanded(child:OutlinedButton.icon(onPressed:()=>_pickProof(ImageSource.camera),
-          icon:const Icon(Icons.camera_alt_outlined),label:const Text('Take proof'))),
-        const SizedBox(width:10),
-        Expanded(child:OutlinedButton.icon(onPressed:()=>_pickProof(ImageSource.gallery),
-          icon:const Icon(Icons.photo_library_outlined),label:const Text('Upload proof'))),
-      ]),
-      if(_proof!=null)...[
-        const SizedBox(height:13),
-        ClipRRect(borderRadius:BorderRadius.circular(14),child:Image.file(_proof!,height:170,fit:BoxFit.cover)),
-      ],
-      if(report.resolutionProofPath!=null && _proof==null)...[
-        const SizedBox(height:13),
-        const Text('Previously saved proof',style:TextStyle(fontWeight:FontWeight.w700)),
-        Image.file(File(report.resolutionProofPath!),height:170,fit:BoxFit.cover),
-      ],
-      const SizedBox(height:20),
-      OutlinedButton.icon(onPressed:_saving?null:()=>_update(ReportStatus.inProgress),
-        icon:const Icon(Icons.build_outlined),label:const Text('Mark in progress')),
-      const SizedBox(height:10),
-      FilledButton.icon(onPressed:_saving?null:()=>_update(ReportStatus.resolved),
-        icon:const Icon(Icons.task_alt),label:const Text('Resolve with proof')),
-    ]),
-  );
+  Widget build(BuildContext context) {
+    final report = widget.report;
+    final task = widget.task;
+    final severity = report?.severity ?? task?.severity;
+    final canStart =
+        _status == ReportStatus.assigned ||
+        _status == ReportStatus.submitted ||
+        _status == ReportStatus.reopened;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Task details')),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            Text(_title, style: Theme.of(context).textTheme.headlineMedium),
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: StatusPill.forReport(_status),
+            ),
+            const SizedBox(height: 20),
+            const RoadPlaceholder(height: 220),
+            const SizedBox(height: 20),
+            DetailRow(
+              icon: Icons.location_on_outlined,
+              title: 'Location',
+              subtitle: report != null
+                  ? '${report.locationLabel} · Report ${report.shortId}'
+                  : '${task!.locationLabel} · Report ${task.reportId}',
+            ),
+            const SizedBox(height: 12),
+            DetailRow(
+              icon: Icons.bolt_outlined,
+              title: severity == null
+                  ? 'Severity pending'
+                  : 'Severity $severity/100',
+              subtitle: severity == null
+                  ? 'This report has not been scored yet.'
+                  : 'Merged citizen reports raised this score.',
+            ),
+            if (report?.description != null) ...[
+              const SizedBox(height: 12),
+              DetailRow(
+                icon: Icons.notes_outlined,
+                title: 'Citizen description',
+                subtitle: report!.description!,
+              ),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: 16),
+              InfoBanner(
+                title: 'Could not update task',
+                body: _error!,
+                icon: Icons.error_outline,
+                warning: true,
+              ),
+            ],
+            const SizedBox(height: 24),
+            if (canStart)
+              PrimaryButton(
+                label: _busy ? 'Updating…' : 'Start repair',
+                icon: Icons.construction_outlined,
+                loading: _busy,
+                onPressed: _busy
+                    ? null
+                    : () =>
+                          _setStatus(ReportStatus.inProgress, 'Repair started'),
+              ),
+            if (_status == ReportStatus.inProgress) ...[
+              const InfoBanner(
+                title: 'Repair proof required',
+                body:
+                    'Attach an after-repair photo before this task can '
+                    'be verified.',
+                icon: Icons.photo_camera_outlined,
+              ),
+              const SizedBox(height: 16),
+              if (_proofAttached) ...[
+                if (_proofFile != null)
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(20),
+                    child: Image.file(
+                      _proofFile!,
+                      height: 180,
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => const RoadPlaceholder(
+                        height: 180,
+                        showPothole: false,
+                        borderRadius: 20,
+                      ),
+                    ),
+                  )
+                else
+                  const RoadPlaceholder(
+                    height: 180,
+                    showPothole: false,
+                    borderRadius: 20,
+                  ),
+                const SizedBox(height: 16),
+                PrimaryButton(
+                  label: _busy ? 'Updating…' : 'Submit for verification',
+                  icon: Icons.verified_outlined,
+                  loading: _busy,
+                  onPressed: _busy
+                      ? null
+                      : () => _setStatus(
+                          ReportStatus.awaitingVerification,
+                          _proofHash == null
+                              ? 'Repair proof attached; '
+                                    'awaiting verification'
+                              : 'Repair proof attached '
+                                    '(photo hash '
+                                    '${_proofHash!.substring(0, 12)}); '
+                                    'awaiting verification',
+                        ),
+                ),
+              ] else
+                PrimaryButton(
+                  label: 'Attach repair proof',
+                  icon: Icons.add_a_photo_outlined,
+                  onPressed: _attachProof,
+                ),
+            ],
+            if (_status == ReportStatus.awaitingVerification)
+              const InfoBanner(
+                title: 'Awaiting verification',
+                body:
+                    'The department and reporting citizen will confirm '
+                    'the repair before this task closes.',
+                icon: Icons.schedule_outlined,
+              ),
+            if (_status == ReportStatus.verified)
+              const InfoBanner(
+                title: 'Repair verified',
+                body:
+                    'This task is complete and the citizen confirmed '
+                    'the fix.',
+                icon: Icons.verified_outlined,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class EmployeeAccountScreen extends StatefulWidget {
+  const EmployeeAccountScreen({
+    super.key,
+    this.authService,
+    this.profile,
+    this.reportService,
+    this.locationService,
+    this.localStore,
+  });
+
+  final AuthService? authService;
+  final AuthUserProfile? profile;
+  final ReportService? reportService;
+  final LocationService? locationService;
+  final LocalStore? localStore;
+
+  @override
+  State<EmployeeAccountScreen> createState() => _EmployeeAccountScreenState();
+}
+
+class _EmployeeAccountScreenState extends State<EmployeeAccountScreen> {
+  late final AuthService _auth = widget.authService ?? FirebaseAuthService();
+  bool _busy = false;
+  String? _error;
+
+  Future<void> _signOut() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await _auth.signOut();
+      if (!mounted) return;
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute<void>(
+          builder: (_) => SignInScreen(
+            authService: _auth,
+            reportService: widget.reportService,
+            locationService: widget.locationService,
+            localStore: widget.localStore,
+          ),
+        ),
+        (route) => false,
+      );
+    } on AuthException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Something went wrong. Please try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final profile = widget.profile;
+    return SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.all(24),
+        children: [
+          const FixlyLogo(),
+          const SizedBox(height: 28),
+          SectionHeader(
+            title: 'Account',
+            subtitle: profile == null
+                ? 'Field employee · Roads Department'
+                : '${profile.name.isEmpty ? 'Field employee' : profile.name}'
+                      ' · Employee',
+          ),
+          const SizedBox(height: 24),
+          if (profile == null) ...[
+            const DetailRow(
+              icon: Icons.badge_outlined,
+              title: 'Employee ID',
+              subtitle: 'EMP-1042',
+            ),
+            const SizedBox(height: 12),
+            const DetailRow(
+              icon: Icons.apartment_outlined,
+              title: 'Department',
+              subtitle: 'Roads Department, Lahore',
+            ),
+          ] else
+            DetailRow(
+              icon: Icons.mail_outline,
+              title: 'Email',
+              subtitle: profile.email,
+            ),
+          const SizedBox(height: 28),
+          if (_error != null) ...[
+            InfoBanner(
+              title: 'Could not sign out',
+              body: _error!,
+              icon: Icons.error_outline,
+              warning: true,
+            ),
+            const SizedBox(height: 16),
+          ],
+          SecondaryButton(
+            label: _busy ? 'Signing out…' : 'Sign out',
+            loading: _busy,
+            onPressed: _busy ? null : _signOut,
+          ),
+        ],
+      ),
+    );
+  }
 }

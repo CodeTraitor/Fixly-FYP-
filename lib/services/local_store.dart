@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -9,193 +8,265 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
-import '../models/fixly_report.dart';
-import '../models/fixly_user.dart';
+import 'report_service.dart';
 
-/// Optimized In-Memory cached store for fast startup and zero-lag rendering.
+/// A citizen report that could not reach Firestore yet (offline or
+/// network failure), queued on the device with its evidence file.
+///
+/// The [id] is generated on the device and used as the Firestore
+/// document id when the queue flushes, so retrying a flush that
+/// actually succeeded server-side overwrites the same document
+/// instead of creating a duplicate.
+class PendingReport {
+  const PendingReport({
+    required this.id,
+    required this.citizenId,
+    required this.citizenName,
+    required this.category,
+    required this.locality,
+    required this.description,
+    required this.source,
+    required this.createdAt,
+    this.latitude,
+    this.longitude,
+    this.gpsAccuracyM,
+    this.photoHash,
+    this.evidencePath,
+  });
+
+  final String id;
+  final String citizenId;
+  final String citizenName;
+  final String category;
+  final String locality;
+  final String description;
+
+  /// Firestore source value: `photo`, `manual` or `dashcam`.
+  final String source;
+  final DateTime createdAt;
+  final double? latitude;
+  final double? longitude;
+  final double? gpsAccuracyM;
+  final String? photoHash;
+
+  /// Retained evidence file on this device, when there is one.
+  final String? evidencePath;
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'citizenId': citizenId,
+    'citizenName': citizenName,
+    'category': category,
+    'locality': locality,
+    'description': description,
+    'source': source,
+    'createdAt': createdAt.toIso8601String(),
+    'latitude': latitude,
+    'longitude': longitude,
+    'gpsAccuracyM': gpsAccuracyM,
+    'photoHash': photoHash,
+    'evidencePath': evidencePath,
+  };
+
+  factory PendingReport.fromJson(Map<String, dynamic> json) => PendingReport(
+    id: json['id'] as String,
+    citizenId: json['citizenId'] as String,
+    citizenName: json['citizenName'] as String? ?? '',
+    category: json['category'] as String,
+    locality: json['locality'] as String? ?? '',
+    description: json['description'] as String? ?? '',
+    source: json['source'] as String? ?? 'photo',
+    createdAt:
+        DateTime.tryParse(json['createdAt'] as String? ?? '') ?? DateTime.now(),
+    latitude: (json['latitude'] as num?)?.toDouble(),
+    longitude: (json['longitude'] as num?)?.toDouble(),
+    gpsAccuracyM: (json['gpsAccuracyM'] as num?)?.toDouble(),
+    photoHash: json['photoHash'] as String?,
+    evidencePath: json['evidencePath'] as String?,
+  );
+}
+
+/// On-device store: offline report queue plus retained evidence.
+///
+/// This is the team repo's local store narrowed to what the merged
+/// app still needs locally. Accounts and reports live in Firebase
+/// (project fixly-691c0); the device keeps only (a) reports queued
+/// while offline, flushed to Firestore when the app next reaches it,
+/// and (b) the evidence photos themselves, because the Spark plan
+/// has no Firebase Storage to upload them to (`photoUrl` stays null,
+/// the SHA-256 hash goes in the report document instead).
 class LocalStore {
   LocalStore._();
+
+  /// App-wide instance, initialized in `main()`.
   static final instance = LocalStore._();
-  static const _usersKey = 'fixly_demo_users_v1';
-  static const _sessionKey = 'fixly_demo_session_v1';
-  static const _reportsKey = 'fixly_demo_reports_v1';
+
+  /// Test instance with injected storage; call [initialize] on it.
+  factory LocalStore.forTest({
+    required SharedPreferences prefs,
+    required Directory evidenceDir,
+  }) {
+    final store = LocalStore._();
+    store._prefsOverride = prefs;
+    store._evidenceDirOverride = evidenceDir;
+    return store;
+  }
+
+  static const _pendingKey = 'fixly_pending_reports_v1';
   final _uuid = const Uuid();
 
+  SharedPreferences? _prefsOverride;
+  Directory? _evidenceDirOverride;
   late SharedPreferences _prefs;
-  List<FixlyUser> _cachedUsers = [];
-  List<FixlyReport> _cachedReports = [];
-  String? _cachedSessionId;
-  Directory? _cachedEvidenceDir;
+  Directory? _evidenceDir;
+  List<PendingReport> _pending = [];
+
+  /// Queued-report count for UI banners; updates on enqueue/flush.
+  final ValueNotifier<int> pendingCount = ValueNotifier<int>(0);
+
+  List<PendingReport> get pendingReports => List.unmodifiable(_pending);
 
   Future<void> initialize() async {
-    _prefs = await SharedPreferences.getInstance();
-    _cachedSessionId = _prefs.getString(_sessionKey);
-
-    final rawUsers = _prefs.getString(_usersKey);
-    if (rawUsers != null && rawUsers.isNotEmpty) {
+    _prefs = _prefsOverride ?? await SharedPreferences.getInstance();
+    final raw = _prefs.getString(_pendingKey);
+    if (raw != null && raw.isNotEmpty) {
       try {
-        final list = jsonDecode(rawUsers) as List<dynamic>;
-        _cachedUsers = list.map((e) => FixlyUser.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+        final list = jsonDecode(raw) as List<dynamic>;
+        _pending = list
+            .map(
+              (e) =>
+                  PendingReport.fromJson(Map<String, dynamic>.from(e as Map)),
+            )
+            .toList();
       } catch (_) {
-        _cachedUsers = [];
+        _pending = [];
       }
     }
-
-    final rawReports = _prefs.getString(_reportsKey);
-    if (rawReports != null && rawReports.isNotEmpty) {
-      try {
-        final list = jsonDecode(rawReports) as List<dynamic>;
-        _cachedReports = list.map((e) => FixlyReport.fromJson(Map<String, dynamic>.from(e as Map))).toList()
-          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-      } catch (_) {
-        _cachedReports = [];
-      }
-    }
-
-    // Pre-cache evidence folder directory in background
-    getApplicationDocumentsDirectory().then((base) {
-      _cachedEvidenceDir = Directory(p.join(base.path, 'fixly_evidence'))..createSync(recursive: true);
-    });
+    pendingCount.value = _pending.length;
+    // Pre-create the evidence folder in the background, as before.
+    _resolveEvidenceDir().ignore();
   }
 
-  String _passwordHash(String password, String id) =>
-      sha256.convert(utf8.encode('$id:$password')).toString();
-
-  List<FixlyUser> get users => List.unmodifiable(_cachedUsers);
-
-  List<FixlyReport> get reports => List.unmodifiable(_cachedReports);
-
-  FixlyUser? get currentUser {
-    if (_cachedSessionId == null) return null;
-    for (final u in _cachedUsers) {
-      if (u.id == _cachedSessionId) return u;
-    }
-    return null;
+  Future<Directory> _resolveEvidenceDir() async {
+    final cached = _evidenceDir;
+    if (cached != null) return cached;
+    final override = _evidenceDirOverride;
+    final dir =
+        override ??
+        Directory(
+          p.join(
+            (await getApplicationDocumentsDirectory()).path,
+            'fixly_evidence',
+          ),
+        );
+    await dir.create(recursive: true);
+    return _evidenceDir = dir;
   }
 
-  Future<void> signUpWithDirectUser(FixlyUser user) async {
-    final existingIndex = _cachedUsers.indexWhere((u) => u.id == user.id || u.email == user.email);
-    if (existingIndex >= 0) {
-      _cachedUsers[existingIndex] = user;
-    } else {
-      _cachedUsers = [..._cachedUsers, user];
-    }
-    _cachedSessionId = user.id;
-    _prefs.setString(_usersKey, jsonEncode(_cachedUsers.map((e) => e.toJson()).toList()));
-    _prefs.setString(_sessionKey, user.id);
-  }
-
-  Future<FixlyUser> signUp({
-    required String name,
-    required String email,
-    required String password,
-    required FixlyRole role,
-  }) async {
-    final normalized = email.trim().toLowerCase();
-    if (_cachedUsers.any((u) => u.email == normalized)) {
-      throw StateError('This email is already registered on this device.');
-    }
-    final id = _uuid.v4();
-    final user = FixlyUser(
-      id: id, name: name.trim(), email: normalized,
-      passwordHash: _passwordHash(password, id), role: role,
-      department: role == FixlyRole.employee ? 'Demonstration department' : null,
+  Future<void> _persist() async {
+    pendingCount.value = _pending.length;
+    await _prefs.setString(
+      _pendingKey,
+      jsonEncode(_pending.map((r) => r.toJson()).toList()),
     );
-
-    _cachedUsers = [..._cachedUsers, user];
-    _cachedSessionId = id;
-
-    // Asynchronous background disk persistence
-    _prefs.setString(_usersKey, jsonEncode(_cachedUsers.map((e) => e.toJson()).toList()));
-    _prefs.setString(_sessionKey, id);
-
-    return user;
   }
 
-  Future<FixlyUser> signIn(String email, String password) async {
-    final normalized = email.trim().toLowerCase();
-    for (final user in _cachedUsers) {
-      if (user.email == normalized && user.passwordHash == _passwordHash(password, user.id)) {
-        _cachedSessionId = user.id;
-        _prefs.setString(_sessionKey, user.id);
-        return user;
-      }
-    }
-    throw StateError('Email or password is incorrect.');
-  }
-
-  Future<void> signOut() async {
-    _cachedSessionId = null;
-    await _prefs.remove(_sessionKey);
-  }
-
-  Future<FixlyReport> addReport({
-    required FixlyUser user,
-    required String imagePath,
-    required CaptureSource source,
-    String description = '',
-    String? category,
-    double? latitude,
-    double? longitude,
-    double? gpsAccuracyM,
-    DateTime? gpsCapturedAt,
-  }) async {
-    final id = _uuid.v4();
-    final retained = await retainEvidence(imagePath, id);
-    final report = FixlyReport(
-      id: id, citizenId: user.id, evidencePath: retained, source: source,
-      createdAt: DateTime.now(), description: description, category: category,
-      latitude: latitude, longitude: longitude, gpsAccuracyM: gpsAccuracyM,
-      gpsCapturedAt: gpsCapturedAt,
-    );
-
-    _cachedReports = [report, ..._cachedReports];
-
-    // Asynchronous background disk persistence
-    _prefs.setString(_reportsKey, jsonEncode(_cachedReports.map((r) => r.toJson()).toList()));
-
-    // Synchronize report document to Cloud Firestore
-    try {
-      FirebaseFirestore.instance.collection('reports').doc(id).set({
-        'id': id,
-        'citizenId': user.id,
-        'source': source.name,
-        'category': category,
-        'description': description,
-        'latitude': latitude,
-        'longitude': longitude,
-        'status': report.status.name,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
-    } catch (e) {
-      debugPrint('Firestore report sync note: $e');
-    }
-
-    return report;
-  }
-
+  /// Copies a captured/picked evidence file into the app documents
+  /// folder so it survives cache cleanup, returning the kept path.
   Future<String> retainEvidence(String imagePath, String id) async {
-    final Directory folder = _cachedEvidenceDir ??
-        Directory(p.join((await getApplicationDocumentsDirectory()).path, 'fixly_evidence'))..createSync(recursive: true);
-    final ext = p.extension(imagePath).isEmpty ? '.jpg' : p.extension(imagePath);
+    final folder = await _resolveEvidenceDir();
+    final ext = p.extension(imagePath).isEmpty
+        ? '.jpg'
+        : p.extension(imagePath);
     final destination = p.join(folder.path, '$id$ext');
+    if (p.equals(imagePath, destination)) return destination;
     final file = await File(imagePath).copy(destination);
     return file.path;
   }
 
-  Future<void> updateReport(FixlyReport changed) async {
-    _cachedReports = _cachedReports.map((r) => r.id == changed.id ? changed : r).toList();
-    _prefs.setString(_reportsKey, jsonEncode(_cachedReports.map((r) => r.toJson()).toList()));
-
-    // Synchronize updated report to Cloud Firestore
+  /// SHA-256 of an evidence file, for the report's `photoHash`.
+  /// Null when the file cannot be read.
+  Future<String?> hashEvidence(String imagePath) async {
     try {
-      FirebaseFirestore.instance.collection('reports').doc(changed.id).update({
-        'status': changed.status.name,
-        'resolutionNote': changed.resolutionNote,
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
-    } catch (e) {
-      debugPrint('Firestore update report note: $e');
+      final bytes = await File(imagePath).readAsBytes();
+      return sha256.convert(bytes).toString();
+    } catch (_) {
+      return null;
     }
+  }
+
+  /// Queues a report for later submission and returns it. Pass the
+  /// already-retained [evidencePath] when there is one.
+  Future<PendingReport> enqueue({
+    required String citizenId,
+    required String citizenName,
+    required String category,
+    required String locality,
+    required String description,
+    required String source,
+    double? latitude,
+    double? longitude,
+    double? gpsAccuracyM,
+    String? photoHash,
+    String? evidencePath,
+  }) async {
+    final report = PendingReport(
+      id: _uuid.v4(),
+      citizenId: citizenId,
+      citizenName: citizenName,
+      category: category,
+      locality: locality,
+      description: description,
+      source: source,
+      createdAt: DateTime.now(),
+      latitude: latitude,
+      longitude: longitude,
+      gpsAccuracyM: gpsAccuracyM,
+      photoHash: photoHash,
+      evidencePath: evidencePath,
+    );
+    _pending = [..._pending, report];
+    await _persist();
+    return report;
+  }
+
+  Future<void> removePending(String id) async {
+    _pending = _pending.where((r) => r.id != id).toList();
+    await _persist();
+  }
+
+  /// Tries to submit every queued report for [citizenId] (other
+  /// accounts' queued reports stay queued for their next sign-in).
+  /// Returns how many were submitted. Failures stay queued; one
+  /// failure does not block the rest.
+  Future<int> flushPending(
+    ReportService reportService, {
+    required String citizenId,
+  }) async {
+    var submitted = 0;
+    for (final report in [..._pending]) {
+      if (report.citizenId != citizenId) continue;
+      try {
+        await reportService.createReport(
+          reportId: report.id,
+          citizenId: report.citizenId,
+          citizenName: report.citizenName,
+          category: report.category,
+          locality: report.locality,
+          description: report.description,
+          source: report.source,
+          latitude: report.latitude,
+          longitude: report.longitude,
+          gpsAccuracyM: report.gpsAccuracyM,
+          photoHash: report.photoHash,
+        );
+        _pending = _pending.where((r) => r.id != report.id).toList();
+        submitted++;
+      } catch (_) {
+        // Still offline / rejected: keep it queued for next time.
+      }
+    }
+    if (submitted > 0) await _persist();
+    return submitted;
   }
 }

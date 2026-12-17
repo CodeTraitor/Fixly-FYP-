@@ -6,18 +6,146 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-import '../../models/fixly_report.dart';
+import '../../core/theme.dart';
+import '../../models/capture.dart';
+import '../../services/report_service.dart';
+import '../../widgets/fixly_widgets.dart';
 
-class CapturedImage {
-  const CapturedImage(this.file, this.source, {this.category});
-  final File file;
-  final CaptureSource source;
-  final String? category;
+export '../../models/capture.dart' show CaptureSource, CapturedImage;
+
+/// Opens the rear camera at medium resolution. Throws when permission
+/// is denied or no camera exists; callers show the error state.
+Future<CameraController> _openRearCamera() async {
+  var permission = await Permission.camera.status;
+  if (!permission.isGranted) permission = await Permission.camera.request();
+  if (!permission.isGranted) {
+    throw StateError(
+      'Camera permission is required. You can enable it in Android settings.',
+    );
+  }
+  final devices = await availableCameras();
+  if (devices.isEmpty) {
+    throw StateError('No camera was found on this device.');
+  }
+  final rear = devices.firstWhere(
+    (d) => d.lensDirection == CameraLensDirection.back,
+    orElse: () => devices.first,
+  );
+  final camera = CameraController(
+    rear,
+    ResolutionPreset.medium,
+    enableAudio: false,
+  );
+  await camera.initialize();
+  return camera;
+}
+
+/// Live rear-camera preview for the dashcam screens.
+///
+/// Falls back to the road placeholder (with the reason underneath)
+/// when the camera cannot start, so the dashcam interface states
+/// still render on devices/emulators without a usable camera.
+/// Detection overlays are drawn by the caller; detection itself is
+/// still mock until the on-device model is wired.
+class LiveCameraPreview extends StatefulWidget {
+  const LiveCameraPreview({super.key, this.height = 340});
+
+  final double height;
+
+  @override
+  State<LiveCameraPreview> createState() => _LiveCameraPreviewState();
+}
+
+class _LiveCameraPreviewState extends State<LiveCameraPreview>
+    with WidgetsBindingObserver {
+  CameraController? _controller;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _start();
+  }
+
+  Future<void> _start() async {
+    try {
+      final camera = await _openRearCamera();
+      if (!mounted) {
+        await camera.dispose();
+        return;
+      }
+      final previous = _controller;
+      setState(() {
+        _controller = camera;
+        _error = null;
+      });
+      await previous?.dispose();
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused) {
+      final camera = _controller;
+      _controller = null;
+      camera?.dispose();
+    } else if (state == AppLifecycleState.resumed) {
+      _start();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final camera = _controller;
+    if (camera != null && camera.value.isInitialized) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(24),
+        child: SizedBox(
+          height: widget.height,
+          width: double.infinity,
+          child: FittedBox(
+            fit: BoxFit.cover,
+            clipBehavior: Clip.hardEdge,
+            child: SizedBox(
+              width: camera.value.previewSize?.height ?? 720,
+              height: camera.value.previewSize?.width ?? 1280,
+              child: CameraPreview(camera),
+            ),
+          ),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        RoadPlaceholder(height: widget.height, borderRadius: 24),
+        if (_error != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            'Camera preview unavailable: $_error',
+            style: const TextStyle(color: Color(0xFFD1E2D6), fontSize: 13),
+          ),
+        ],
+      ],
+    );
+  }
 }
 
 class TargetReticlePainter extends CustomPainter {
+  TargetReticlePainter({this.color = FixlyColors.lime});
+
   final Color color;
-  TargetReticlePainter({this.color = const Color(0xFFD3EE48)});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -36,20 +164,52 @@ class TargetReticlePainter extends CustomPainter {
     const cornerLen = 26.0;
 
     // Top-Left corner
-    canvas.drawLine(rect.topLeft, rect.topLeft + const Offset(cornerLen, 0), paint);
-    canvas.drawLine(rect.topLeft, rect.topLeft + const Offset(0, cornerLen), paint);
+    canvas.drawLine(
+      rect.topLeft,
+      rect.topLeft + const Offset(cornerLen, 0),
+      paint,
+    );
+    canvas.drawLine(
+      rect.topLeft,
+      rect.topLeft + const Offset(0, cornerLen),
+      paint,
+    );
 
     // Top-Right corner
-    canvas.drawLine(rect.topRight, rect.topRight + const Offset(-cornerLen, 0), paint);
-    canvas.drawLine(rect.topRight, rect.topRight + const Offset(0, cornerLen), paint);
+    canvas.drawLine(
+      rect.topRight,
+      rect.topRight + const Offset(-cornerLen, 0),
+      paint,
+    );
+    canvas.drawLine(
+      rect.topRight,
+      rect.topRight + const Offset(0, cornerLen),
+      paint,
+    );
 
     // Bottom-Left corner
-    canvas.drawLine(rect.bottomLeft, rect.bottomLeft + const Offset(cornerLen, 0), paint);
-    canvas.drawLine(rect.bottomLeft, rect.bottomLeft + const Offset(0, -cornerLen), paint);
+    canvas.drawLine(
+      rect.bottomLeft,
+      rect.bottomLeft + const Offset(cornerLen, 0),
+      paint,
+    );
+    canvas.drawLine(
+      rect.bottomLeft,
+      rect.bottomLeft + const Offset(0, -cornerLen),
+      paint,
+    );
 
     // Bottom-Right corner
-    canvas.drawLine(rect.bottomRight, rect.bottomRight + const Offset(-cornerLen, 0), paint);
-    canvas.drawLine(rect.bottomRight, rect.bottomRight + const Offset(0, -cornerLen), paint);
+    canvas.drawLine(
+      rect.bottomRight,
+      rect.bottomRight + const Offset(-cornerLen, 0),
+      paint,
+    );
+    canvas.drawLine(
+      rect.bottomRight,
+      rect.bottomRight + const Offset(0, -cornerLen),
+      paint,
+    );
   }
 
   @override
@@ -57,23 +217,23 @@ class TargetReticlePainter extends CustomPainter {
 }
 
 class DetectedObject {
-  final String label;
-  final double confidence;
-  final Rect normalizedRect; // Relative coordinates (0.0 to 1.0)
-  final Color color;
-
   const DetectedObject({
     required this.label,
     required this.confidence,
     required this.normalizedRect,
     required this.color,
   });
+
+  final String label;
+  final double confidence;
+  final Rect normalizedRect; // Relative coordinates (0.0 to 1.0)
+  final Color color;
 }
 
 class ObjectDetectionPainter extends CustomPainter {
-  final List<DetectedObject> objects;
-
   ObjectDetectionPainter({required this.objects});
+
+  final List<DetectedObject> objects;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -88,13 +248,19 @@ class ObjectDetectionPainter extends CustomPainter {
       final fillPaint = Paint()
         ..color = obj.color.withValues(alpha: 0.15)
         ..style = PaintingStyle.fill;
-      canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(8)), fillPaint);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, const Radius.circular(8)),
+        fillPaint,
+      );
 
       final borderPaint = Paint()
         ..color = obj.color
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2.2;
-      canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(8)), borderPaint);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, const Radius.circular(8)),
+        borderPaint,
+      );
 
       final cornerPaint = Paint()
         ..color = obj.color
@@ -103,18 +269,54 @@ class ObjectDetectionPainter extends CustomPainter {
         ..strokeCap = StrokeCap.round;
 
       const cornerLen = 14.0;
-      canvas.drawLine(rect.topLeft, rect.topLeft + const Offset(cornerLen, 0), cornerPaint);
-      canvas.drawLine(rect.topLeft, rect.topLeft + const Offset(0, cornerLen), cornerPaint);
-      canvas.drawLine(rect.topRight, rect.topRight + const Offset(-cornerLen, 0), cornerPaint);
-      canvas.drawLine(rect.topRight, rect.topRight + const Offset(0, cornerLen), cornerPaint);
-      canvas.drawLine(rect.bottomLeft, rect.bottomLeft + const Offset(cornerLen, 0), cornerPaint);
-      canvas.drawLine(rect.bottomLeft, rect.bottomLeft + const Offset(0, -cornerLen), cornerPaint);
-      canvas.drawLine(rect.bottomRight, rect.bottomRight + const Offset(-cornerLen, 0), cornerPaint);
-      canvas.drawLine(rect.bottomRight, rect.bottomRight + const Offset(0, -cornerLen), cornerPaint);
+      canvas.drawLine(
+        rect.topLeft,
+        rect.topLeft + const Offset(cornerLen, 0),
+        cornerPaint,
+      );
+      canvas.drawLine(
+        rect.topLeft,
+        rect.topLeft + const Offset(0, cornerLen),
+        cornerPaint,
+      );
+      canvas.drawLine(
+        rect.topRight,
+        rect.topRight + const Offset(-cornerLen, 0),
+        cornerPaint,
+      );
+      canvas.drawLine(
+        rect.topRight,
+        rect.topRight + const Offset(0, cornerLen),
+        cornerPaint,
+      );
+      canvas.drawLine(
+        rect.bottomLeft,
+        rect.bottomLeft + const Offset(cornerLen, 0),
+        cornerPaint,
+      );
+      canvas.drawLine(
+        rect.bottomLeft,
+        rect.bottomLeft + const Offset(0, -cornerLen),
+        cornerPaint,
+      );
+      canvas.drawLine(
+        rect.bottomRight,
+        rect.bottomRight + const Offset(-cornerLen, 0),
+        cornerPaint,
+      );
+      canvas.drawLine(
+        rect.bottomRight,
+        rect.bottomRight + const Offset(0, -cornerLen),
+        cornerPaint,
+      );
 
       final textSpan = TextSpan(
         text: ' ${obj.label} ${(obj.confidence * 100).toInt()}% ',
-        style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 11,
+          fontWeight: FontWeight.bold,
+        ),
       );
       final textPainter = TextPainter(
         text: textSpan,
@@ -123,7 +325,10 @@ class ObjectDetectionPainter extends CustomPainter {
 
       final labelHeight = textPainter.height + 6;
       final labelWidth = textPainter.width + 10;
-      final labelTop = (rect.top - labelHeight).clamp(0.0, size.height - labelHeight);
+      final labelTop = (rect.top - labelHeight).clamp(
+        0.0,
+        size.height - labelHeight,
+      );
       final labelLeft = rect.left.clamp(0.0, size.width - labelWidth);
 
       final labelRect = RRect.fromRectAndRadius(
@@ -141,8 +346,20 @@ class ObjectDetectionPainter extends CustomPainter {
   bool shouldRepaint(covariant ObjectDetectionPainter oldDelegate) => true;
 }
 
+/// Real camera capture page (team repo): photo mode, gallery pick,
+/// and dashcam video mode with mock detection overlay.
+///
+/// A captured/picked image is handed to [onCaptured]; the photo
+/// report flow then shows the AI review screen. Detection boxes are
+/// simulated until the on-device model is wired; the suggested
+/// category is only passed on when it is a real report category.
 class CameraPage extends StatefulWidget {
-  const CameraPage({super.key, required this.onCaptured, this.isDashcamMode = false});
+  const CameraPage({
+    super.key,
+    required this.onCaptured,
+    this.isDashcamMode = false,
+  });
+
   final ValueChanged<CapturedImage> onCaptured;
   final bool isDashcamMode;
 
@@ -170,27 +387,24 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
 
   Future<void> _startCamera() async {
     if (!mounted) return;
-    setState(() { _loading = true; _error = null; });
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
-      var permission = await Permission.camera.status;
-      if (!permission.isGranted) permission = await Permission.camera.request();
-      if (!permission.isGranted) {
-        if (!mounted) return;
-        setState(() { _error = 'Camera permission is required. You can enable it in Android settings.'; _loading = false; });
+      final camera = await _openRearCamera();
+      if (!mounted) {
+        await camera.dispose();
         return;
       }
-      final devices = await availableCameras();
-      if (devices.isEmpty) throw Exception('No camera was found on this device.');
-      final rear = devices.firstWhere((d) => d.lensDirection == CameraLensDirection.back,
-        orElse: () => devices.first);
-      final camera = CameraController(rear, ResolutionPreset.medium, enableAudio: false);
-      await camera.initialize();
-      if (!mounted) { await camera.dispose(); return; }
       final previous = _controller;
       _controller = camera;
       if (previous != null) await previous.dispose();
 
-      setState(() { _loading = false; _error = null; });
+      setState(() {
+        _loading = false;
+        _error = null;
+      });
 
       _startDetectionSimulation();
 
@@ -199,61 +413,83 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
       }
     } catch (e) {
       if (!mounted) return;
-      setState(() { _error = 'Camera unavailable: $e'; _loading = false; });
+      setState(() {
+        _error = e is StateError ? e.message : 'Camera unavailable: $e';
+        _loading = false;
+      });
     }
   }
 
+  /// Mock detection until the YOLO model is wired on device. Labels
+  /// stay within the real report categories so the review screen can
+  /// preselect the suggestion.
   void _startDetectionSimulation() {
     _detectionTimer?.cancel();
-    _detectionTimer = Timer.periodic(const Duration(milliseconds: 1400), (timer) {
+    _detectionTimer = Timer.periodic(const Duration(milliseconds: 1400), (
+      timer,
+    ) {
       if (!mounted) return;
       if (!_isDashcamMode && !_isRecording) {
-        if (_detectedObjects.isNotEmpty) setState(() => _detectedObjects = []);
+        if (_detectedObjects.isNotEmpty) {
+          setState(() => _detectedObjects = []);
+        }
         return;
       }
 
       final step = timer.tick % 3;
       setState(() {
-        if (step == 0) {
-          _detectedObjects = [
-            const DetectedObject(
+        _detectedObjects = switch (step) {
+          0 => const [
+            DetectedObject(
               label: 'Pothole',
               confidence: 0.94,
               normalizedRect: Rect.fromLTWH(0.24, 0.44, 0.48, 0.28),
-              color: Color(0xFFD3EE48),
+              color: FixlyColors.lime,
             ),
-          ];
-        } else if (step == 1) {
-          _detectedObjects = [
-            const DetectedObject(
+          ],
+          1 => const [
+            DetectedObject(
               label: 'Pothole',
               confidence: 0.96,
               normalizedRect: Rect.fromLTWH(0.26, 0.40, 0.46, 0.30),
-              color: Color(0xFFD3EE48),
+              color: FixlyColors.lime,
             ),
-          ];
-        } else {
-          _detectedObjects = [
-            const DetectedObject(
-              label: 'Road Crack',
+          ],
+          _ => const [
+            DetectedObject(
+              label: 'Pothole',
               confidence: 0.88,
               normalizedRect: Rect.fromLTWH(0.20, 0.35, 0.50, 0.25),
               color: Colors.amberAccent,
             ),
-          ];
-        }
+          ],
+        };
       });
     });
   }
 
+  String? get _suggestedCategory {
+    if (_detectedObjects.isEmpty) return null;
+    final label = _detectedObjects.first.label;
+    return reportCategories.contains(label) ? label : null;
+  }
+
   Future<void> _startRecording() async {
     final camera = _controller;
-    if (camera == null || !camera.value.isInitialized || camera.value.isRecordingVideo) return;
+    if (camera == null ||
+        !camera.value.isInitialized ||
+        camera.value.isRecordingVideo) {
+      return;
+    }
     try {
       await camera.startVideoRecording();
       if (mounted) setState(() => _isRecording = true);
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not start video recording: $e')));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not start video recording: $e')),
+        );
+      }
     }
   }
 
@@ -265,10 +501,19 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
       final file = await camera.stopVideoRecording();
       if (!mounted) return;
       setState(() => _isRecording = false);
-      final primaryCategory = _detectedObjects.isNotEmpty ? _detectedObjects.first.label : 'Civic issue detected';
-      widget.onCaptured(CapturedImage(File(file.path), CaptureSource.dashcam, category: primaryCategory));
+      widget.onCaptured(
+        CapturedImage(
+          File(file.path),
+          CaptureSource.dashcam,
+          category: _suggestedCategory,
+        ),
+      );
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Stop recording failed: $e')));
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Stop recording failed: $e')));
+      }
     } finally {
       if (mounted) setState(() => _taking = false);
     }
@@ -279,6 +524,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     if (_isRecording) {
       await _stopRecording();
     }
+    if (!mounted) return;
     setState(() => _isDashcamMode = videoMode);
     if (videoMode) {
       await _startRecording();
@@ -287,11 +533,12 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
-      final c = _controller;
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused) {
+      final camera = _controller;
       _controller = null;
       _isRecording = false;
-      if (c != null) { c.dispose(); }
+      camera?.dispose();
     } else if (state == AppLifecycleState.resumed) {
       _startCamera();
     }
@@ -304,10 +551,19 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     try {
       final photo = await camera.takePicture();
       if (!mounted) return;
-      final category = _detectedObjects.isNotEmpty ? _detectedObjects.first.label : null;
-      widget.onCaptured(CapturedImage(File(photo.path), _isDashcamMode ? CaptureSource.dashcam : CaptureSource.camera, category: category));
+      widget.onCaptured(
+        CapturedImage(
+          File(photo.path),
+          _isDashcamMode ? CaptureSource.dashcam : CaptureSource.camera,
+          category: _suggestedCategory,
+        ),
+      );
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Capture failed: $e')));
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Capture failed: $e')));
+      }
     } finally {
       if (mounted) setState(() => _taking = false);
     }
@@ -315,11 +571,22 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
 
   Future<void> _pickGallery() async {
     try {
-      final image = await ImagePicker().pickImage(source: ImageSource.gallery,
-        imageQuality: 82, maxWidth: 1800);
-      if (image != null && mounted) widget.onCaptured(CapturedImage(File(image.path), CaptureSource.gallery));
+      final image = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 82,
+        maxWidth: 1800,
+      );
+      if (image != null && mounted) {
+        widget.onCaptured(
+          CapturedImage(File(image.path), CaptureSource.gallery),
+        );
+      }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Gallery unavailable: $e')));
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Gallery unavailable: $e')));
+      }
     }
   }
 
@@ -335,13 +602,13 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final camera = _controller;
     return Scaffold(
-      backgroundColor: const Color(0xFF0D1E16), // Dark forest green matching design
+      backgroundColor: FixlyColors.dark,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF0D1E16),
+        backgroundColor: FixlyColors.dark,
         foregroundColor: Colors.white,
         elevation: 0,
         leading: Padding(
-          padding: const EdgeInsets.all(8.0),
+          padding: const EdgeInsets.all(8),
           child: Container(
             decoration: BoxDecoration(
               color: Colors.white.withValues(alpha: 0.12),
@@ -363,9 +630,13 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         ),
         actions: [
           IconButton(
-            tooltip: _isDashcamMode ? 'Switch to Photo Mode' : 'Switch to Dashcam Mode',
+            tooltip: _isDashcamMode
+                ? 'Switch to Photo Mode'
+                : 'Switch to Dashcam Mode',
             icon: Icon(
-              _isDashcamMode ? Icons.camera_alt_outlined : Icons.videocam_outlined,
+              _isDashcamMode
+                  ? Icons.camera_alt_outlined
+                  : Icons.videocam_outlined,
               color: Colors.white,
             ),
             onPressed: () => _toggleMode(!_isDashcamMode),
@@ -374,84 +645,140 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
       ),
       body: Column(
         children: [
-          // Live Camera Viewport
+          // Live camera viewport
           Expanded(
             child: Stack(
               fit: StackFit.expand,
               children: [
                 _loading
-                  ? const Center(child: CircularProgressIndicator(color: Color(0xFFD3EE48)))
-                  : _error != null
+                    ? const Center(
+                        child: CircularProgressIndicator(
+                          color: FixlyColors.lime,
+                        ),
+                      )
+                    : _error != null
                     ? Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Icon(Icons.no_photography_outlined, color: Colors.white, size: 46),
+                          const Icon(
+                            Icons.no_photography_outlined,
+                            color: Colors.white,
+                            size: 46,
+                          ),
                           const SizedBox(height: 12),
                           Padding(
                             padding: const EdgeInsets.all(18),
-                            child: Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white)),
+                            child: Text(
+                              _error!,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(color: Colors.white),
+                            ),
                           ),
                           FilledButton(
-                            style: FilledButton.styleFrom(backgroundColor: const Color(0xFFD3EE48), foregroundColor: const Color(0xFF0D1E16)),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: FixlyColors.lime,
+                              foregroundColor: FixlyColors.dark,
+                            ),
                             onPressed: _startCamera,
                             child: const Text('Try again'),
                           ),
                           TextButton(
                             onPressed: openAppSettings,
-                            child: const Text('Open settings', style: TextStyle(color: Colors.white)),
+                            child: const Text(
+                              'Open settings',
+                              style: TextStyle(color: Colors.white),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _pickGallery,
+                            child: const Text(
+                              'Upload from gallery instead',
+                              style: TextStyle(color: Colors.white),
+                            ),
                           ),
                         ],
                       )
                     : camera != null && camera.value.isInitialized
-                      ? Center(child: AspectRatio(aspectRatio: camera.value.aspectRatio, child: CameraPreview(camera)))
-                      : const Center(child: Text('Camera unavailable', style: TextStyle(color: Colors.white))),
+                    ? Center(
+                        child: AspectRatio(
+                          aspectRatio: camera.value.aspectRatio,
+                          child: CameraPreview(camera),
+                        ),
+                      )
+                    : const Center(
+                        child: Text(
+                          'Camera unavailable',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      ),
 
-                // Target Reticle Corner Brackets Overlay matching reference screenshot
+                // Target reticle corner brackets overlay
                 Positioned.fill(
-                  child: CustomPaint(
-                    painter: TargetReticlePainter(color: const Color(0xFFD3EE48)),
-                  ),
+                  child: CustomPaint(painter: TargetReticlePainter()),
                 ),
 
-                // Real-Time Bounding Box Object Detection Overlay
+                // Mock detection bounding-box overlay (dashcam mode)
                 if (_detectedObjects.isNotEmpty)
                   Positioned.fill(
                     child: CustomPaint(
-                      painter: ObjectDetectionPainter(objects: _detectedObjects),
+                      painter: ObjectDetectionPainter(
+                        objects: _detectedObjects,
+                      ),
                     ),
                   ),
 
-                // Live Dashcam Stream Indicator Badge
+                // Live dashcam indicator badge
                 if (_isRecording)
                   Positioned(
                     top: 16,
                     left: 16,
                     right: 16,
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
                       decoration: BoxDecoration(
                         color: Colors.black.withValues(alpha: 0.75),
                         borderRadius: BorderRadius.circular(30),
-                        border: Border.all(color: Colors.redAccent.withValues(alpha: 0.8), width: 1.5),
+                        border: Border.all(
+                          color: Colors.redAccent.withValues(alpha: 0.8),
+                          width: 1.5,
+                        ),
                       ),
                       child: Row(
                         children: [
-                          const Icon(Icons.fiber_manual_record, color: Colors.redAccent, size: 18),
+                          const Icon(
+                            Icons.fiber_manual_record,
+                            color: Colors.redAccent,
+                            size: 18,
+                          ),
                           const SizedBox(width: 8),
                           const Text(
-                            'REC • Dashcam Active',
-                            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                            'REC · Dashcam Active',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
                           ),
                           const Spacer(),
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
                             decoration: BoxDecoration(
-                              color: const Color(0xFFD3EE48),
+                              color: FixlyColors.lime,
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: const Text(
                               'Auto Detection',
-                              style: TextStyle(color: Color(0xFF0D1E16), fontWeight: FontWeight.bold, fontSize: 10),
+                              style: TextStyle(
+                                color: FixlyColors.dark,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 10,
+                              ),
                             ),
                           ),
                         ],
@@ -462,40 +789,40 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
             ),
           ),
 
-          // Bottom Control Section matching reference screenshot
+          // Bottom controls
           Container(
-            color: const Color(0xFF0D1E16),
+            color: FixlyColors.dark,
             padding: const EdgeInsets.fromLTRB(20, 20, 20, 36),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                // Instruction Text matching reference image
                 const Text(
                   'Center the issue in the frame',
                   style: TextStyle(
-                    color: Color(0xFFD2E2D7),
+                    color: Color(0xFFD1E2D6),
                     fontSize: 15,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
                 const SizedBox(height: 24),
-
-                // Large Shutter Button matching reference image
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
-                    // Gallery Upload Button
                     IconButton(
                       tooltip: 'Upload from gallery',
-                      icon: const Icon(Icons.photo_library_outlined, color: Colors.white, size: 28),
+                      icon: const Icon(
+                        Icons.photo_library_outlined,
+                        color: Colors.white,
+                        size: 28,
+                      ),
                       onPressed: _pickGallery,
                     ),
-
-                    // Shutter Ring Button with Lime Inner Circle & Camera Icon
                     GestureDetector(
                       onTap: _taking || _loading || _error != null
-                        ? null
-                        : (_isDashcamMode && _isRecording ? _stopRecording : _takePhoto),
+                          ? null
+                          : (_isDashcamMode && _isRecording
+                                ? _stopRecording
+                                : _takePhoto),
                       child: Container(
                         width: 78,
                         height: 78,
@@ -506,24 +833,28 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                         padding: const EdgeInsets.all(4),
                         child: Container(
                           decoration: const BoxDecoration(
-                            color: Color(0xFFD3EE48), // Lime green fill
+                            color: FixlyColors.lime,
                             shape: BoxShape.circle,
                           ),
                           child: Icon(
-                            _isDashcamMode && _isRecording ? Icons.stop_rounded : Icons.camera_alt,
-                            color: const Color(0xFF0D1E16),
+                            _isDashcamMode && _isRecording
+                                ? Icons.stop_rounded
+                                : Icons.camera_alt,
+                            color: FixlyColors.dark,
                             size: 32,
                           ),
                         ),
                       ),
                     ),
-
-                    // Mode indicator icon
                     IconButton(
-                      tooltip: _isDashcamMode ? 'Dashcam Video Mode' : 'Photo Mode',
+                      tooltip: _isDashcamMode
+                          ? 'Dashcam Video Mode'
+                          : 'Photo Mode',
                       icon: Icon(
-                        _isDashcamMode ? Icons.videocam : Icons.photo_camera_outlined,
-                        color: const Color(0xFFD3EE48),
+                        _isDashcamMode
+                            ? Icons.videocam
+                            : Icons.photo_camera_outlined,
+                        color: FixlyColors.lime,
                         size: 28,
                       ),
                       onPressed: () => _toggleMode(!_isDashcamMode),

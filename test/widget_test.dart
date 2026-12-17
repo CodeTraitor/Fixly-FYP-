@@ -1,10 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:fixly/features/auth/splash_screen.dart';
-import 'package:flutter/material.dart';
+import 'package:fixly/app/fixly_app.dart';
 
 void main() {
-  testWidgets('Fixly App Splash Screen Test', (WidgetTester tester) async {
-    await tester.pumpWidget(MaterialApp(home: SplashScreen(onContinue: () {})));
-    expect(find.text('Fixly'), findsOneWidget);
+  testWidgets('Fixly app boots to splash', (tester) async {
+    await tester.pumpWidget(const FixlyApp());
+    expect(find.text('Fixly'), findsWidgets);
   });
 }

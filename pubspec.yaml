@@ -1,30 +1,31 @@
 name: fixly
-version: 0.1.0+1
-description: Fixly citizen and field employee Android mobile app — first implementation milestone.
+description: "Fixly — AI-powered civic issue detection, deduplication, and routing for Punjab, Pakistan."
 publish_to: none
+version: 0.1.0+1
 
 environment:
-  sdk: '>=3.4.0 <4.0.0'
+  sdk: '>=3.9.0 <4.0.0'
 
 dependencies:
   flutter:
     sdk: flutter
+  # Real device capture / location (team repo).
   camera: ^0.11.1
   image_picker: ^1.1.2
   permission_handler: ^11.3.1
   geolocator: ^13.0.2
+  # Offline report queue + retained evidence (team repo local store).
   shared_preferences: ^2.3.3
   path_provider: ^2.1.5
   path: ^1.9.0
   crypto: ^3.0.6
   uuid: ^4.5.1
-  firebase_core: ^3.12.1
-  firebase_auth: ^5.5.1
-  cloud_firestore: ^5.6.5
-  google_sign_in: ^6.2.2
-
-  # Firebase is intentionally not wired in this first, local-testing milestone.
-  # See README and FIREBASE_INTEGRATION.md before connecting production authentication.
+  # Firebase project fixly-691c0 (Spark plan: Auth + Firestore only,
+  # no Storage, so report photoUrl stays null). Latest compatible set.
+  firebase_core: ^5.1.0
+  firebase_auth: ^7.0.1
+  cloud_firestore: ^7.1.0
+  google_sign_in: ^7.0.0
 
 dev_dependencies:
   flutter_test:

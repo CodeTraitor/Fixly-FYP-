@@ -1,176 +1,153 @@
 import 'package:flutter/material.dart';
-import '../../widgets/fixly_brand.dart';
 
+import '../../core/theme.dart';
+import '../../services/auth_service.dart';
+import '../../services/local_store.dart';
+import '../../services/location_service.dart';
+import '../../services/report_service.dart';
+import '../../widgets/fixly_widgets.dart';
+import 'auth_screens.dart';
+
+/// Splash: dark green, logo, tagline, then sign-in.
+///
+/// When an [AuthService] is injected (the real app does this from
+/// `main()`), a persisted session is restored after a brief splash
+/// and routed by role. Without a service — widget/golden tests pump
+/// it directly — it stays a static splash and never touches Firebase.
 class SplashScreen extends StatefulWidget {
   const SplashScreen({
     super.key,
-    required this.onContinue,
-    this.isLoggedIn = false,
+    this.authService,
+    this.reportService,
+    this.locationService,
+    this.localStore,
   });
-  final VoidCallback onContinue;
-  final bool isLoggedIn;
+
+  final AuthService? authService;
+  final ReportService? reportService;
+  final LocationService? locationService;
+  final LocalStore? localStore;
 
   @override
   State<SplashScreen> createState() => _SplashScreenState();
 }
 
-class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
+class _SplashScreenState extends State<SplashScreen> {
+  bool _checkingSession = false;
+  String? _error;
 
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 2200),
-    );
-
-    _controller.addStatusListener((status) {
-      if (status == AnimationStatus.completed) {
-        if (mounted) widget.onContinue();
-      }
-    });
-
-    _controller.forward();
+    if (widget.authService != null) {
+      _checkingSession = true;
+      _restoreSession();
+    }
   }
 
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
+  Future<void> _restoreSession() async {
+    final auth = widget.authService!;
+    // Brief splash before routing, even if the session check is fast.
+    await Future<void>.delayed(const Duration(milliseconds: 900));
+    try {
+      final profile = await auth.restoreSession();
+      if (!mounted) return;
+      if (profile != null) {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute<void>(
+            builder: (_) => homeForProfile(
+              auth,
+              profile,
+              widget.reportService,
+              locationService: widget.locationService,
+              localStore: widget.localStore,
+            ),
+          ),
+        );
+        return;
+      }
+      setState(() => _checkingSession = false);
+    } on AuthException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _checkingSession = false;
+        _error = e.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _checkingSession = false;
+        _error = 'Something went wrong. Please try again.';
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF0D1E16),
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Top Photo Section with Road & Foliage
-          Expanded(
-            flex: 6,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                Image.network(
-                  'https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=1200&q=80',
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => Container(
-                    decoration: const BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [Color(0xFF1E3F30), Color(0xFF0D1E16)],
-                      ),
-                    ),
-                  ),
+      backgroundColor: FixlyColors.dark,
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Spacer(),
+              const FixlyLogo(size: 64, showWordmark: false),
+              const SizedBox(height: 20),
+              const Text(
+                'Fixly',
+                style: TextStyle(
+                  fontSize: 52,
+                  fontWeight: FontWeight.w800,
+                  color: Colors.white,
                 ),
-                // Dark Gradient Overlay matching reference design
-                Container(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        Colors.black.withValues(alpha: 0.35),
-                        Colors.black.withValues(alpha: 0.20),
-                        const Color(0xFF0D1E16),
-                      ],
-                      stops: const [0.0, 0.6, 1.0],
-                    ),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'AI-powered civic issue detection, deduplication, and '
+                'routing for Punjab.',
+                style: TextStyle(fontSize: 17, color: Color(0xFFD1E2D6)),
+              ),
+              const SizedBox(height: 32),
+              const RoadPlaceholder(height: 200),
+              const Spacer(),
+              if (_checkingSession) ...[
+                const Center(
+                  child: CircularProgressIndicator(color: FixlyColors.lime),
+                ),
+                const SizedBox(height: 16),
+              ],
+              PrimaryButton(
+                label: 'Get started',
+                onPressed: _checkingSession
+                    ? null
+                    : () {
+                        Navigator.of(context).pushReplacement(
+                          MaterialPageRoute<void>(
+                            builder: (_) => SignInScreen(
+                              authService: widget.authService,
+                              reportService: widget.reportService,
+                              locationService: widget.locationService,
+                              localStore: widget.localStore,
+                            ),
+                          ),
+                        );
+                      },
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 16),
+                Text(
+                  _error!,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    color: Color(0xFFFFD9A8),
                   ),
                 ),
               ],
-            ),
+            ],
           ),
-
-          // Thin Accent Divider
-          Container(
-            height: 2.0,
-            width: double.infinity,
-            color: const Color(0xFFD3EE48),
-          ),
-
-          // Bottom Dark Panel with Logo & Headline
-          Expanded(
-            flex: 5,
-            child: Container(
-              color: const Color(0xFF0D1E16),
-              padding: const EdgeInsets.fromLTRB(28, 28, 28, 36),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Logo + App Name
-                  const Row(
-                    children: [
-                      RoadLogoIcon(size: 60),
-                      SizedBox(width: 14),
-                      Text(
-                        'Fixly',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 38,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: -1.0,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 32),
-
-                  // Main Tagline
-                  const Text(
-                    'Civic reporting,',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 34,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.8,
-                      height: 1.15,
-                    ),
-                  ),
-                  const Text(
-                    'on the road.',
-                    style: TextStyle(
-                      color: Color(0xFFD3EE48), // Lime Green
-                      fontSize: 34,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.8,
-                      height: 1.15,
-                    ),
-                  ),
-
-                  const Spacer(),
-
-                  // Animated Progress Indicator Bar
-                  AnimatedBuilder(
-                    animation: _controller,
-                    builder: (context, child) {
-                      return ClipRRect(
-                        borderRadius: BorderRadius.circular(3),
-                        child: Container(
-                          height: 4,
-                          width: double.infinity,
-                          color: const Color(0xFF1E3A2E), // Dark Track
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: FractionallySizedBox(
-                              widthFactor: _controller.value,
-                              child: Container(
-                                color: const Color(0xFFD3EE48), // Lime Active Fill
-                              ),
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }

@@ -1,256 +1,497 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
-import '../models/fixly_user.dart';
-import 'local_store.dart';
+import '../models/user_profile.dart';
 
-/// Firebase Authentication & Cloud Firestore Integration Service.
-class AuthService {
-  AuthService._();
-  static final instance = AuthService._();
+export '../models/user_profile.dart';
 
-  final FirebaseAuth _auth = FirebaseAuth.instance;
-  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+/// User-facing auth failure. [message] is safe to show in the UI as-is.
+class AuthException implements Exception {
+  const AuthException(this.message);
 
-  FixlyUser? get currentUser {
-    final firebaseUser = _auth.currentUser;
-    if (firebaseUser != null) {
-      final local = LocalStore.instance.currentUser;
-      if (local != null && (local.id == firebaseUser.uid || local.email == firebaseUser.email)) {
-        return local;
-      }
-      return FixlyUser(
-        id: firebaseUser.uid,
-        name: firebaseUser.displayName ?? (firebaseUser.email?.split('@').first ?? 'User'),
-        email: firebaseUser.email ?? '',
-        passwordHash: '',
-        role: FixlyRole.citizen,
-      );
-    }
-    return LocalStore.instance.currentUser;
-  }
+  final String message;
 
-  Future<FixlyUser?> signInWithGoogle({required FixlyRole role}) async {
-    try {
-      final GoogleSignIn googleSignIn = GoogleSignIn(scopes: ['email', 'profile']);
-      final GoogleSignInAccount? googleUser = await googleSignIn.signIn();
+  @override
+  String toString() => message;
+}
 
-      if (googleUser == null) {
-        // User canceled Google account selection
-        return null;
-      }
+/// Auth operations the screens depend on.
+///
+/// Screens take an optional [AuthService]; the real app injects
+/// [FirebaseAuthService] from `main()`, tests inject a fake, so widget
+/// tests never touch Firebase.
+abstract class AuthService {
+  /// Signs in and verifies the Firestore role matches [requiredRole]
+  /// (the tab the user picked). On a missing profile or role mismatch
+  /// the session is signed back out and an [AuthException] is thrown.
+  Future<AuthUserProfile> signIn({
+    required String email,
+    required String password,
+    required UserRole requiredRole,
+  });
 
-      final GoogleSignInAuthentication googleAuth = await googleUser.authentication;
-
-      final OAuthCredential credential = GoogleAuthProvider.credential(
-        accessToken: googleAuth.accessToken,
-        idToken: googleAuth.idToken,
-      );
-
-      final cred = await _auth.signInWithCredential(credential);
-      final uid = cred.user!.uid;
-      final email = cred.user!.email ?? googleUser.email;
-      final name = cred.user!.displayName ?? googleUser.displayName ?? email.split('@').first;
-
-      FixlyUser user;
-      try {
-        final doc = await _firestore.collection('users').doc(uid).get();
-        if (doc.exists && doc.data() != null) {
-          final data = doc.data()!;
-          user = FixlyUser(
-            id: uid,
-            name: data['name'] as String? ?? name,
-            email: email,
-            passwordHash: '',
-            role: data['role'] == 'employee' ? FixlyRole.employee : role,
-            department: data['department'] as String?,
-          );
-        } else {
-          user = FixlyUser(
-            id: uid,
-            name: name,
-            email: email,
-            passwordHash: '',
-            role: role,
-          );
-          await _firestore.collection('users').doc(uid).set({
-            'id': uid,
-            'name': name,
-            'email': email,
-            'role': role.name,
-            'createdAt': FieldValue.serverTimestamp(),
-          });
-        }
-      } catch (e) {
-        user = FixlyUser(
-          id: uid,
-          name: name,
-          email: email,
-          passwordHash: '',
-          role: role,
-        );
-      }
-
-      await LocalStore.instance.signUpWithDirectUser(user);
-      return user;
-    } catch (e) {
-      debugPrint('Google Sign-In Exception: $e');
-      rethrow;
-    }
-  }
-
-  Future<FixlyUser> signUp({
+  /// Creates a citizen account: Firebase Auth user plus a
+  /// `users/{uid}` document with role `citizen`. Employee accounts
+  /// are created by the department administrator, never in the app.
+  Future<AuthUserProfile> signUpCitizen({
     required String name,
     required String email,
     required String password,
-    required FixlyRole role,
-  }) async {
-    final normalizedEmail = email.trim().toLowerCase();
-    final trimmedName = name.trim();
+  });
 
-    try {
-      // 1. Create User in Firebase Authentication
-      final cred = await _auth.createUserWithEmailAndPassword(
-        email: normalizedEmail,
-        password: password,
-      );
+  /// Citizen Google sign-in. Returns null when the user cancels the
+  /// account picker.
+  ///
+  /// Role rules (the Firestore `users/{uid}` document governs):
+  /// - no document yet: create one with role `citizen` and sign in
+  ///   as a citizen (self-signup via Google);
+  /// - existing `citizen`/`employee` document: sign in with that
+  ///   role, so an employee who taps the Google button still lands
+  ///   in the employee shell;
+  /// - existing `officer`/`admin` (web-dashboard roles) or invalid
+  ///   role: sign back out and throw a clear [AuthException].
+  Future<AuthUserProfile?> signInWithGoogle();
 
-      final uid = cred.user!.uid;
-      await cred.user?.updateDisplayName(trimmedName);
+  Future<void> sendPasswordResetEmail(String email);
 
-      final user = FixlyUser(
-        id: uid,
-        name: trimmedName,
-        email: normalizedEmail,
-        passwordHash: '',
-        role: role,
-        department: role == FixlyRole.employee ? 'Field Operations Department' : null,
-      );
+  Future<void> signOut();
 
-      // 2. Store User Profile Document in Cloud Firestore Database
-      await _firestore.collection('users').doc(uid).set({
-        'id': uid,
-        'name': trimmedName,
-        'email': normalizedEmail,
-        'role': role.name,
-        'department': user.department,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
+  /// Profile of the persisted session, or null when signed out.
+  /// A session whose profile document is missing/invalid is signed
+  /// out and reported as an [AuthException].
+  Future<AuthUserProfile?> restoreSession();
+}
 
-      // 3. Sync local store session
-      await LocalStore.instance.signUpWithDirectUser(user);
+/// Builds a profile from a `users/{uid}` document, enforcing the
+/// missing-document and role-mismatch rules. Pure, so it is unit
+/// tested without Firebase.
+AuthUserProfile profileFromUserDoc({
+  required String uid,
+  required String? authEmail,
+  required Map<String, dynamic>? data,
+  UserRole? requiredRole,
+}) {
+  if (data == null) {
+    throw const AuthException(
+      'Your account profile is missing, so we cannot sign you in. '
+      'Please contact support or your department administrator.',
+    );
+  }
+  final role = switch (data['role']) {
+    'citizen' => UserRole.citizen,
+    'employee' => UserRole.employee,
+    _ => null,
+  };
+  if (role == null) {
+    throw const AuthException(
+      'Your account profile has no valid role, so we cannot sign you in. '
+      'Please contact support or your department administrator.',
+    );
+  }
+  if (requiredRole != null && role != requiredRole) {
+    throw AuthException(
+      'This account is registered as a ${role.label.toLowerCase()} account. '
+      'Use the ${role.label} tab to sign in.',
+    );
+  }
+  final name = (data['name'] as String?)?.trim() ?? '';
+  final email = (data['email'] as String?)?.trim();
+  return AuthUserProfile(
+    uid: uid,
+    name: name,
+    email: (email == null || email.isEmpty) ? (authEmail ?? '') : email,
+    role: role,
+  );
+}
 
-      return user;
-    } on FirebaseAuthException catch (e) {
-      if (e.code == 'email-already-in-use') {
-        throw StateError('This email is already registered. Please sign in instead.');
-      } else if (e.code == 'weak-password') {
-        throw StateError('Password is too weak. Please use a stronger password.');
-      } else if (e.code == 'invalid-email') {
-        throw StateError('Invalid email address format.');
-      }
-      throw StateError(e.message ?? 'Registration failed. Please try again.');
-    } catch (e) {
-      if (e is StateError) rethrow;
-      return LocalStore.instance.signUp(
-        name: trimmedName,
-        email: normalizedEmail,
-        password: password,
-        role: role,
-      );
-    }
+/// Outcome of resolving a Google sign-in against `users/{uid}`:
+/// the [profile] to route by, and whether the caller must first
+/// create the citizen profile document ([createCitizenDoc]).
+class GoogleProfileResolution {
+  const GoogleProfileResolution({
+    required this.profile,
+    required this.createCitizenDoc,
+  });
+
+  final AuthUserProfile profile;
+  final bool createCitizenDoc;
+}
+
+/// Pure Google role resolution (see [AuthService.signInWithGoogle]
+/// for the rules). Throws [AuthException] for officer/admin or
+/// invalid roles; the caller signs the session back out.
+GoogleProfileResolution resolveGoogleProfile({
+  required String uid,
+  required String? authName,
+  required String? authEmail,
+  required Map<String, dynamic>? data,
+}) {
+  if (data == null) {
+    final email = authEmail ?? '';
+    final name = (authName?.trim().isNotEmpty ?? false)
+        ? authName!.trim()
+        : email.split('@').first;
+    return GoogleProfileResolution(
+      profile: AuthUserProfile(
+        uid: uid,
+        name: name,
+        email: email,
+        role: UserRole.citizen,
+      ),
+      createCitizenDoc: true,
+    );
+  }
+  final roleValue = data['role'];
+  if (roleValue == 'officer' || roleValue == 'admin') {
+    throw const AuthException(
+      'This is a department officer/admin account. '
+      'Use the Fixly web dashboard to sign in.',
+    );
+  }
+  // citizen/employee route by the document; anything else is the
+  // invalid-role error from profileFromUserDoc.
+  return GoogleProfileResolution(
+    profile: profileFromUserDoc(uid: uid, authEmail: authEmail, data: data),
+    createCitizenDoc: false,
+  );
+}
+
+/// Friendly UI message for a Firebase Auth error [code]. Pure and
+/// unit tested.
+String friendlyFirebaseAuthError(String code) {
+  return switch (code) {
+    'invalid-email' => 'Enter a valid email address.',
+    'user-not-found' =>
+      'No account found for this email. '
+          'Check the email or create an account.',
+    'wrong-password' || 'invalid-credential' =>
+      'Incorrect email or password. Check your details and try again.',
+    'email-already-in-use' =>
+      'An account already exists for this email. Try signing in instead.',
+    'weak-password' => 'That password is too weak. Use at least 6 characters.',
+    'missing-password' => 'Enter your password.',
+    'network-request-failed' =>
+      'Network error. Check your connection and try again.',
+    'too-many-requests' =>
+      'Too many attempts. Wait a little while and try again.',
+    'user-disabled' =>
+      'This account has been disabled. '
+          'Contact support or your department administrator.',
+    'operation-not-allowed' =>
+      'This sign-in method is not enabled for this app yet. '
+          'Contact support.',
+    'account-exists-with-different-credential' =>
+      'An account already exists for this email with a different '
+          'sign-in method. Sign in with email and password instead.',
+    _ => 'Something went wrong. Please try again.',
+  };
+}
+
+String _friendlyFirestoreError(String code) {
+  return switch (code) {
+    'unavailable' || 'deadline-exceeded' =>
+      'Network error. Check your connection and try again.',
+    'permission-denied' =>
+      'Your account does not have permission to do that. '
+          'Contact support or your department administrator.',
+    _ => 'Something went wrong. Please try again.',
+  };
+}
+
+/// Google account details needed to build a Firebase credential.
+/// Abstracted so tests never invoke the platform sign-in UI.
+class GoogleAccountInfo {
+  const GoogleAccountInfo({required this.idToken, this.name, this.email});
+
+  final String idToken;
+  final String? name;
+  final String? email;
+}
+
+/// Platform Google sign-in. Returns null when the user cancels.
+abstract class GoogleSignInGateway {
+  Future<GoogleAccountInfo?> signIn();
+  Future<void> signOut();
+}
+
+/// Real gateway backed by google_sign_in v7.
+///
+/// `serverClientId` (the web OAuth client id from the Firebase
+/// console) can be supplied at build time with
+/// `--dart-define=GOOGLE_SERVER_CLIENT_ID=...`; without it Android
+/// may return no ID token until the Google provider is enabled in
+/// the fixly-691c0 console and a fresh google-services.json (with
+/// OAuth clients) is in place. That case surfaces as a clear
+/// [AuthException], not a crash.
+class PluginGoogleSignInGateway implements GoogleSignInGateway {
+  PluginGoogleSignInGateway({GoogleSignIn? googleSignIn})
+    : _googleSignIn = googleSignIn ?? GoogleSignIn.instance;
+
+  static const _serverClientId = String.fromEnvironment(
+    'GOOGLE_SERVER_CLIENT_ID',
+  );
+
+  final GoogleSignIn _googleSignIn;
+  bool _initialized = false;
+
+  Future<void> _ensureInitialized() async {
+    if (_initialized) return;
+    await _googleSignIn.initialize(
+      serverClientId: _serverClientId.isEmpty ? null : _serverClientId,
+    );
+    _initialized = true;
   }
 
-  Future<FixlyUser> signIn(String email, String password) async {
-    final normalizedEmail = email.trim().toLowerCase();
-
+  @override
+  Future<GoogleAccountInfo?> signIn() async {
     try {
-      // 1. Attempt Firebase Auth sign-in
-      final cred = await _auth.signInWithEmailAndPassword(
-        email: normalizedEmail,
-        password: password,
-      );
-
-      final uid = cred.user!.uid;
-
-      // 2. Fetch User Profile Document from Cloud Firestore
-      FixlyUser user;
-      try {
-        final doc = await _firestore.collection('users').doc(uid).get();
-        if (doc.exists && doc.data() != null) {
-          final data = doc.data()!;
-          user = FixlyUser(
-            id: uid,
-            name: data['name'] as String? ?? (cred.user?.displayName ?? normalizedEmail.split('@').first),
-            email: normalizedEmail,
-            passwordHash: '',
-            role: data['role'] == 'employee' ? FixlyRole.employee : FixlyRole.citizen,
-            department: data['department'] as String?,
-          );
-        } else {
-          user = FixlyUser(
-            id: uid,
-            name: cred.user?.displayName ?? normalizedEmail.split('@').first,
-            email: normalizedEmail,
-            passwordHash: '',
-            role: FixlyRole.citizen,
-          );
-          await _firestore.collection('users').doc(uid).set({
-            'id': uid,
-            'name': user.name,
-            'email': user.email,
-            'role': user.role.name,
-            'createdAt': FieldValue.serverTimestamp(),
-          });
-        }
-      } catch (e) {
-        user = FixlyUser(
-          id: uid,
-          name: cred.user?.displayName ?? normalizedEmail.split('@').first,
-          email: normalizedEmail,
-          passwordHash: '',
-          role: FixlyRole.citizen,
+      await _ensureInitialized();
+      final account = await _googleSignIn.authenticate();
+      final idToken = account.authentication.idToken;
+      if (idToken == null || idToken.isEmpty) {
+        throw const AuthException(
+          'Google sign-in is not fully configured for this app yet. '
+          'Sign in with email and password instead.',
         );
       }
-
-      await LocalStore.instance.signUpWithDirectUser(user);
-      return user;
-    } on FirebaseAuthException catch (e) {
-      if (e.code == 'user-not-found') {
-        throw StateError('Account not found. Please sign up first before signing in.');
-      } else if (e.code == 'wrong-password') {
-        throw StateError('Incorrect password. Please try again.');
-      } else if (e.code == 'invalid-credential') {
-        try {
-          return await LocalStore.instance.signIn(normalizedEmail, password);
-        } catch (_) {
-          throw StateError('Account not found or password incorrect. Please sign up first.');
-        }
-      } else if (e.code == 'user-disabled') {
-        throw StateError('This account has been disabled.');
+      return GoogleAccountInfo(
+        idToken: idToken,
+        name: account.displayName,
+        email: account.email,
+      );
+    } on GoogleSignInException catch (e) {
+      if (e.code == GoogleSignInExceptionCode.canceled ||
+          e.code == GoogleSignInExceptionCode.interrupted) {
+        return null;
       }
-      throw StateError(e.message ?? 'Sign in failed. Please try again.');
-    } catch (e) {
-      if (e is StateError) rethrow;
-      return LocalStore.instance.signIn(normalizedEmail, password);
+      throw const AuthException(
+        'Google sign-in could not be completed. '
+        'Check your connection and try again, or use email sign-in.',
+      );
     }
   }
 
-  Future<void> sendPasswordResetEmail(String email) async {
-    final normalized = email.trim().toLowerCase();
+  @override
+  Future<void> signOut() async {
+    if (!_initialized) return;
     try {
-      await _auth.sendPasswordResetEmail(email: normalized);
-    } catch (e) {
-      debugPrint('sendPasswordResetEmail note: $e');
+      await _googleSignIn.signOut();
+    } catch (_) {
+      // Best effort: the Firebase session is what gates the app.
+    }
+  }
+}
+
+/// Real implementation backed by Firebase Auth + Cloud Firestore
+/// (project fixly-691c0, Spark plan).
+///
+/// Constructing it does not touch Firebase: the SDK singletons are
+/// resolved lazily inside each call, so pumping screens that default
+/// to this service in tests is safe as long as no auth action runs.
+class FirebaseAuthService implements AuthService {
+  FirebaseAuthService({
+    FirebaseAuth? auth,
+    FirebaseFirestore? firestore,
+    GoogleSignInGateway? googleGateway,
+  }) : _authOverride = auth,
+       _firestoreOverride = firestore,
+       _googleGateway = googleGateway ?? PluginGoogleSignInGateway();
+
+  final FirebaseAuth? _authOverride;
+  final FirebaseFirestore? _firestoreOverride;
+  final GoogleSignInGateway _googleGateway;
+
+  FirebaseAuth get _auth => _authOverride ?? FirebaseAuth.instance;
+  FirebaseFirestore get _firestore =>
+      _firestoreOverride ?? FirebaseFirestore.instance;
+
+  CollectionReference<Map<String, dynamic>> get _users =>
+      _firestore.collection('users');
+
+  @override
+  Future<AuthUserProfile> signIn({
+    required String email,
+    required String password,
+    required UserRole requiredRole,
+  }) async {
+    try {
+      final credential = await _auth.signInWithEmailAndPassword(
+        email: email.trim(),
+        password: password,
+      );
+      final user = credential.user;
+      if (user == null) {
+        throw const AuthException('Sign-in failed. Please try again.');
+      }
+      final doc = await _users.doc(user.uid).get();
+      return profileFromUserDoc(
+        uid: user.uid,
+        authEmail: user.email,
+        data: doc.data(),
+        requiredRole: requiredRole,
+      );
+    } on AuthException {
+      // Missing profile or wrong tab: do not leave a live session.
+      await _signOutQuietly();
+      rethrow;
+    } on FirebaseAuthException catch (e) {
+      throw AuthException(friendlyFirebaseAuthError(e.code));
+    } on FirebaseException catch (e) {
+      await _signOutQuietly();
+      throw AuthException(_friendlyFirestoreError(e.code));
     }
   }
 
+  @override
+  Future<AuthUserProfile> signUpCitizen({
+    required String name,
+    required String email,
+    required String password,
+  }) async {
+    final trimmedName = name.trim();
+    final trimmedEmail = email.trim();
+    User? user;
+    try {
+      final credential = await _auth.createUserWithEmailAndPassword(
+        email: trimmedEmail,
+        password: password,
+      );
+      user = credential.user;
+      if (user == null) {
+        throw const AuthException('Account creation failed. Please try again.');
+      }
+      await _users.doc(user.uid).set({
+        'name': trimmedName,
+        'email': trimmedEmail,
+        'role': UserRole.citizen.firestoreValue,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      // Best effort: the Firestore document is the source of truth.
+      try {
+        await user.updateDisplayName(trimmedName);
+      } on FirebaseException {
+        // Ignore; profile name already saved in Firestore.
+      }
+      return AuthUserProfile(
+        uid: user.uid,
+        name: trimmedName,
+        email: trimmedEmail,
+        role: UserRole.citizen,
+      );
+    } on FirebaseAuthException catch (e) {
+      throw AuthException(friendlyFirebaseAuthError(e.code));
+    } on FirebaseException catch (e) {
+      // Auth user exists but the profile write failed: roll the
+      // account back so the user can retry with the same email.
+      if (user != null) {
+        try {
+          await user.delete();
+        } on FirebaseException {
+          await _signOutQuietly();
+        }
+      }
+      throw AuthException(
+        'Your account could not be set up. '
+        '${_friendlyFirestoreError(e.code)}',
+      );
+    }
+  }
+
+  @override
+  Future<AuthUserProfile?> signInWithGoogle() async {
+    final account = await _googleGateway.signIn();
+    if (account == null) return null; // User cancelled the picker.
+    try {
+      final credential = GoogleAuthProvider.credential(
+        idToken: account.idToken,
+      );
+      final result = await _auth.signInWithCredential(credential);
+      final user = result.user;
+      if (user == null) {
+        throw const AuthException('Google sign-in failed. Please try again.');
+      }
+      final doc = await _users.doc(user.uid).get();
+      final resolution = resolveGoogleProfile(
+        uid: user.uid,
+        authName: user.displayName ?? account.name,
+        authEmail: user.email ?? account.email,
+        data: doc.data(),
+      );
+      if (resolution.createCitizenDoc) {
+        await _users.doc(user.uid).set({
+          'name': resolution.profile.name,
+          'email': resolution.profile.email,
+          'role': UserRole.citizen.firestoreValue,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      }
+      return resolution.profile;
+    } on AuthException {
+      // Officer/admin or invalid role: do not leave a live session.
+      await _signOutQuietly();
+      rethrow;
+    } on FirebaseAuthException catch (e) {
+      await _signOutQuietly();
+      throw AuthException(friendlyFirebaseAuthError(e.code));
+    } on FirebaseException catch (e) {
+      await _signOutQuietly();
+      throw AuthException(_friendlyFirestoreError(e.code));
+    }
+  }
+
+  @override
+  Future<void> sendPasswordResetEmail(String email) async {
+    try {
+      await _auth.sendPasswordResetEmail(email: email.trim());
+    } on FirebaseAuthException catch (e) {
+      throw AuthException(friendlyFirebaseAuthError(e.code));
+    } on FirebaseException catch (e) {
+      throw AuthException(_friendlyFirestoreError(e.code));
+    }
+  }
+
+  @override
   Future<void> signOut() async {
     try {
       await _auth.signOut();
-    } catch (_) {}
-    await LocalStore.instance.signOut();
+    } on FirebaseException catch (e) {
+      throw AuthException(_friendlyFirestoreError(e.code));
+    } finally {
+      await _googleGateway.signOut();
+    }
+  }
+
+  @override
+  Future<AuthUserProfile?> restoreSession() async {
+    final User? user;
+    try {
+      user = _auth.currentUser;
+    } on FirebaseException catch (e) {
+      throw AuthException(_friendlyFirestoreError(e.code));
+    }
+    if (user == null) return null;
+    try {
+      final doc = await _users.doc(user.uid).get();
+      return profileFromUserDoc(
+        uid: user.uid,
+        authEmail: user.email,
+        data: doc.data(),
+      );
+    } on AuthException {
+      await _signOutQuietly();
+      rethrow;
+    } on FirebaseException catch (e) {
+      throw AuthException(_friendlyFirestoreError(e.code));
+    }
+  }
+
+  Future<void> _signOutQuietly() async {
+    try {
+      await _auth.signOut();
+    } on FirebaseException {
+      // Best effort only; the original error is what the UI shows.
+    }
+    await _googleGateway.signOut();
   }
 }

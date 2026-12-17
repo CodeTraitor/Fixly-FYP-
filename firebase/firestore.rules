@@ -1,0 +1,123 @@
+rules_version = '2';
+
+// Fixly Firestore security rules (project fixly-691c0, Spark plan).
+//
+// Data model:
+//   users/{uid}     { name, email, role: admin|officer|employee|citizen,
+//                     department (officer/employee only), createdAt }
+//   reports/{id}    { citizenId, department, ... }
+//
+// Access summary:
+//   - Signed-in users read their own users/{uid} document.
+//   - Citizens create only their own profile with role 'citizen'; admins
+//     create/update/delete all user documents (and read all of them).
+//   - Citizens create reports with citizenId == their uid and read their
+//     own reports.
+//   - Officers/employees read and update reports whose department matches
+//     the department on their own users/{uid} document.
+//   - Admins have full read/write access to reports.
+//   - Everything else is denied.
+//
+// Note: rules are not filters. List queries must be constrained to what the
+// caller may read (citizens: where citizenId == uid; staff: where
+// department == their department), otherwise the whole query is rejected.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function hasProfile() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function profile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function myRole() {
+      return hasProfile() ? profile().get('role', '') : '';
+    }
+
+    function isAdmin() {
+      return myRole() == 'admin';
+    }
+
+    function isCitizen() {
+      return myRole() == 'citizen';
+    }
+
+    function isStaff() {
+      return myRole() == 'officer' || myRole() == 'employee';
+    }
+
+    // True when a report belongs to the signed-in staff member's department.
+    function staffDepartmentMatches(report) {
+      return isStaff()
+        && report.get('department', '') != ''
+        && report.get('department', '') == profile().get('department', '');
+    }
+
+    match /users/{userId} {
+      // Own profile, or any profile for an admin (staff management).
+      allow get: if signedIn() && (request.auth.uid == userId || isAdmin());
+      // Admin lists all users; staff list users in their own department
+      // (officer assignment page needs the department's employees).
+      // Query must constrain department == caller's department.
+      allow list: if isAdmin()
+        || (isStaff()
+            && resource.data.get('department', '') != ''
+            && resource.data.get('department', '')
+               == profile().get('department', ''));
+      // Only the administrator creates, edits, or removes accounts.
+      // The very first admin is created in the Firebase console, which
+      // bypasses these rules (see firebase/README.md).
+      // Citizens self-register from the mobile app: a signed-in user may
+      // create only their OWN profile, and only with role 'citizen'
+      // (no department field). Staff/admin accounts remain admin-created.
+      allow create: if isAdmin()
+        || (signedIn()
+            && request.auth.uid == userId
+            && request.resource.data.get('role', '') == 'citizen'
+            && !('department' in request.resource.data));
+      allow update, delete: if isAdmin();
+    }
+
+    match /reports/{reportId} {
+      allow get, list: if isAdmin()
+        || (signedIn() && resource.data.get('citizenId', '') == request.auth.uid)
+        || staffDepartmentMatches(resource.data);
+
+      allow create: if isAdmin()
+        || (isCitizen()
+            && request.resource.data.get('citizenId', '') == request.auth.uid);
+
+      // Staff may update reports in their department, but may not move a
+      // report to another department or reassign it to another citizen.
+      // Citizens may verify/reopen only their own report that is awaiting
+      // verification, changing only status/history/updatedAt.
+      allow update: if isAdmin()
+        || (staffDepartmentMatches(resource.data)
+            && request.resource.data.get('department', '')
+                 == resource.data.get('department', '')
+            && request.resource.data.get('citizenId', '')
+                 == resource.data.get('citizenId', ''))
+        || (signedIn()
+            && resource.data.get('citizenId', '') == request.auth.uid
+            && resource.data.get('status', '') == 'awaiting_verification'
+            && request.resource.data.get('status', '')
+               in ['verified', 'reopened']
+            && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['status', 'history', 'updatedAt']));
+
+      allow delete: if isAdmin();
+    }
+
+    // Default deny: no other collections are accessible.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

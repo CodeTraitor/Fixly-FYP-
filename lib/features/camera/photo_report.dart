@@ -1,0 +1,583 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+
+import '../../core/theme.dart';
+import '../../models/capture.dart';
+import '../../services/auth_service.dart';
+import '../../services/local_store.dart';
+import '../../services/location_service.dart';
+import '../../services/report_service.dart';
+import '../../widgets/fixly_widgets.dart';
+import '../states/state_screens.dart';
+import 'camera_page.dart';
+
+/// Opens the real capture path and continues to the AI review
+/// screen with the captured/picked photo.
+///
+/// Camera: pushes the team [CameraPage]; gallery: the system photo
+/// picker (no camera permission needed). Cancelling either returns
+/// to the caller without navigating.
+Future<void> openPhotoCapture(
+  BuildContext context, {
+  required bool fromGallery,
+  required ReportService? reportService,
+  required AuthUserProfile? profile,
+  LocationService? locationService,
+  LocalStore? localStore,
+}) async {
+  CapturedImage? capture;
+  if (fromGallery) {
+    try {
+      final image = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 82,
+        maxWidth: 1800,
+      );
+      if (image != null) {
+        capture = CapturedImage(File(image.path), CaptureSource.gallery);
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Gallery unavailable: $e')));
+      }
+      return;
+    }
+  } else {
+    capture = await Navigator.of(context).push<CapturedImage>(
+      MaterialPageRoute<CapturedImage>(
+        builder: (pageContext) => CameraPage(
+          onCaptured: (image) => Navigator.of(pageContext).pop(image),
+        ),
+      ),
+    );
+  }
+  if (capture == null || !context.mounted) return;
+  await Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => PhotoAiReviewScreen(
+        reportService: reportService,
+        profile: profile,
+        capture: capture,
+        locationService: locationService,
+        localStore: localStore,
+      ),
+    ),
+  );
+}
+
+/// Photo report entry screen (wireframe capture placeholder).
+///
+/// In the live app the permission screens go straight to
+/// [openPhotoCapture]; this screen remains the interface state and,
+/// when live services are injected, its button opens the same real
+/// capture path. Without services it walks the mock flow.
+class PhotoCaptureScreen extends StatelessWidget {
+  const PhotoCaptureScreen({
+    super.key,
+    this.fromGallery = false,
+    this.reportService,
+    this.profile,
+    this.locationService,
+    this.localStore,
+  });
+
+  final bool fromGallery;
+  final ReportService? reportService;
+  final AuthUserProfile? profile;
+  final LocationService? locationService;
+  final LocalStore? localStore;
+
+  bool get _live => reportService != null && profile != null;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: FixlyColors.dark,
+      appBar: AppBar(
+        backgroundColor: FixlyColors.dark,
+        foregroundColor: Colors.white,
+        title: Text(fromGallery ? 'Choose a photo' : 'Report with a photo'),
+      ),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            Stack(
+              children: [
+                const RoadPlaceholder(height: 420, borderRadius: 24),
+                Positioned(
+                  left: 16,
+                  right: 16,
+                  bottom: 16,
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: FixlyColors.dark.withValues(alpha: 0.85),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: const Row(
+                      children: [
+                        Icon(
+                          Icons.location_on_outlined,
+                          color: Color(0xFFA9E2BD),
+                        ),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Model Town, Lahore · GPS ±12 m',
+                            style: TextStyle(color: Colors.white),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 20),
+            const Text(
+              'Frame the issue clearly. Fixly will classify it and attach '
+              'your location automatically.',
+              style: TextStyle(color: Color(0xFFD1E2D6)),
+            ),
+            const SizedBox(height: 28),
+            PrimaryButton(
+              label: fromGallery ? 'Use this photo' : 'Capture photo',
+              icon: fromGallery ? Icons.photo_outlined : Icons.camera_alt,
+              onPressed: () {
+                if (_live) {
+                  openPhotoCapture(
+                    context,
+                    fromGallery: fromGallery,
+                    reportService: reportService,
+                    profile: profile,
+                    locationService: locationService,
+                    localStore: localStore,
+                  );
+                } else {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const PhotoAiReviewScreen(),
+                    ),
+                  );
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// AI review: suggested category the citizen can confirm or change.
+/// Also the manual report form ([manual] = true, reached from
+/// "Report manually instead"), which submits with source `manual`
+/// instead of `photo`.
+///
+/// With a real [capture], the captured photo is shown, a GPS fix is
+/// requested through [locationService] and attached to the report
+/// document as latitude/longitude (the locality text stays editable
+/// either way), and the evidence file is retained on device with
+/// its SHA-256 hash stored on the report (Spark: no Storage, so
+/// `photoUrl` stays null). If submission fails and a [localStore]
+/// is injected, the report is queued offline and flushed later.
+class PhotoAiReviewScreen extends StatefulWidget {
+  const PhotoAiReviewScreen({
+    super.key,
+    this.reportService,
+    this.profile,
+    this.manual = false,
+    this.capture,
+    this.locationService,
+    this.localStore,
+  });
+
+  final ReportService? reportService;
+  final AuthUserProfile? profile;
+  final bool manual;
+  final CapturedImage? capture;
+  final LocationService? locationService;
+  final LocalStore? localStore;
+
+  @override
+  State<PhotoAiReviewScreen> createState() => _PhotoAiReviewScreenState();
+}
+
+class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
+  late String _category = _initialCategory();
+  final _localityController = TextEditingController(text: 'Model Town, Lahore');
+  final _descriptionController = TextEditingController();
+  bool _busy = false;
+  String? _error;
+  GeoFix? _fix;
+  bool _fixRequested = false;
+
+  bool get _live => widget.reportService != null && widget.profile != null;
+
+  String _initialCategory() {
+    final suggested = widget.capture?.category;
+    return (suggested != null && reportCategories.contains(suggested))
+        ? suggested
+        : 'Pothole';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (_live && widget.locationService != null) {
+      _fixRequested = true;
+      widget.locationService!.currentFix().then((fix) {
+        if (mounted) setState(() => _fix = fix);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _localityController.dispose();
+    _descriptionController.dispose();
+    super.dispose();
+  }
+
+  String get _source {
+    if (widget.manual) return 'manual';
+    return widget.capture?.source.firestoreValue ?? 'photo';
+  }
+
+  Future<void> _send() async {
+    if (!_live) {
+      // Mock interface flow (screenshots/tests): no backend call.
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) => PhotoSentScreen(category: _category),
+        ),
+      );
+      return;
+    }
+    final locality = _localityController.text.trim();
+    if (locality.isEmpty) {
+      setState(
+        () => _error =
+            'Enter the locality so the department '
+            'can find this issue.',
+      );
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final profile = widget.profile!;
+    final description = _descriptionController.text;
+
+    // Retain + hash the evidence on device before submitting, so
+    // both the live report and a queued offline copy carry the hash.
+    String? evidencePath;
+    String? photoHash;
+    final capture = widget.capture;
+    final store = widget.localStore;
+    if (capture != null && store != null) {
+      try {
+        evidencePath = await store.retainEvidence(
+          capture.file.path,
+          'evidence-${DateTime.now().millisecondsSinceEpoch}',
+        );
+        photoHash = await store.hashEvidence(evidencePath);
+      } catch (_) {
+        // Evidence retention is best effort; the report still goes.
+        evidencePath = capture.file.path;
+      }
+    }
+
+    try {
+      final id = await widget.reportService!.createReport(
+        citizenId: profile.uid,
+        citizenName: profile.name,
+        category: _category,
+        locality: locality,
+        description: description,
+        source: _source,
+        latitude: _fix?.latitude,
+        longitude: _fix?.longitude,
+        gpsAccuracyM: _fix?.accuracyM,
+        photoHash: photoHash,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) => PhotoSentScreen(
+            category: _category,
+            reportId: id,
+            department: departmentForCategory(_category),
+          ),
+        ),
+      );
+    } on ReportException catch (e) {
+      // Offline queue: keep the report on device and tell the
+      // citizen it will send when the connection returns, instead
+      // of losing the capture to a network error.
+      if (store != null) {
+        await store.enqueue(
+          citizenId: profile.uid,
+          citizenName: profile.name,
+          category: _category,
+          locality: locality,
+          description: description,
+          source: _source,
+          latitude: _fix?.latitude,
+          longitude: _fix?.longitude,
+          gpsAccuracyM: _fix?.accuracyM,
+          photoHash: photoHash,
+          evidencePath: evidencePath,
+        );
+        if (!mounted) return;
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute<void>(
+            builder: (_) => PhotoSentScreen(
+              category: _category,
+              department: departmentForCategory(_category),
+              queued: true,
+            ),
+          ),
+        );
+        return;
+      }
+      if (mounted) setState(() => _error = e.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Something went wrong. Please try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Widget _evidencePreview() {
+    final capture = widget.capture;
+    if (capture == null) return const RoadPlaceholder(height: 240);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(20),
+      child: Image.file(
+        capture.file,
+        height: 240,
+        width: double.infinity,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => const RoadPlaceholder(height: 240),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final suggested = _initialCategory();
+    return Scaffold(
+      appBar: AppBar(title: const Text('Review report')),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            _evidencePreview(),
+            const SizedBox(height: 20),
+            if (widget.manual)
+              const InfoBanner(
+                title: 'Report manually',
+                body: 'Pick the category that best matches this issue.',
+                icon: Icons.edit_note_outlined,
+              )
+            else
+              InfoBanner(
+                title: 'AI suggestion: $suggested',
+                body: 'Confidence 87%. Change the category if this is wrong.',
+                icon: Icons.auto_awesome_outlined,
+              ),
+            const SizedBox(height: 20),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                for (final category in reportCategories)
+                  ChoiceChip(
+                    label: Text(category),
+                    selected: _category == category,
+                    onSelected: (_) => setState(() => _category = category),
+                    selectedColor: FixlyColors.mint,
+                    labelStyle: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: _category == category
+                          ? FixlyColors.green
+                          : FixlyColors.sub,
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 20),
+            TextField(
+              controller: _localityController,
+              decoration: const InputDecoration(
+                labelText: 'Locality',
+                hintText: 'e.g. Model Town, Lahore',
+                prefixIcon: Icon(Icons.location_on_outlined),
+              ),
+            ),
+            if (_fixRequested) ...[
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Icon(
+                    _fix == null
+                        ? Icons.location_off_outlined
+                        : Icons.gps_fixed_outlined,
+                    size: 18,
+                    color: FixlyColors.sub,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _fix == null
+                          ? 'GPS unavailable. The locality above is what '
+                                'the department will use.'
+                          : 'GPS attached: ${_fix!.label}',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        color: FixlyColors.sub,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 16),
+            TextField(
+              controller: _descriptionController,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                labelText: 'Description (optional)',
+                hintText: 'Anything the department should know?',
+              ),
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 16),
+              InfoBanner(
+                title: 'Could not send report',
+                body: _error!,
+                icon: Icons.error_outline,
+                warning: true,
+              ),
+            ],
+            const SizedBox(height: 28),
+            if (!widget.manual) ...[
+              TextButton(
+                onPressed: _busy
+                    ? null
+                    : () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => PhotoNoDetectionScreen(
+                              reportService: widget.reportService,
+                              profile: widget.profile,
+                              locationService: widget.locationService,
+                              localStore: widget.localStore,
+                            ),
+                          ),
+                        );
+                      },
+                child: const Text(
+                  'AI found nothing in this photo?',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    color: FixlyColors.green,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
+            PrimaryButton(
+              label: _busy ? 'Sending…' : 'Send report',
+              icon: Icons.send_outlined,
+              loading: _busy,
+              onPressed: _busy ? null : _send,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class PhotoSentScreen extends StatelessWidget {
+  const PhotoSentScreen({
+    super.key,
+    required this.category,
+    this.reportId,
+    this.department,
+    this.queued = false,
+  });
+
+  final String category;
+
+  /// Real Firestore document id; shown in short form. Null in the
+  /// mock flow and when the report was queued offline.
+  final String? reportId;
+  final String? department;
+
+  /// True when the report is in the on-device offline queue and
+  /// will be submitted when the connection returns.
+  final bool queued;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Spacer(),
+              Container(
+                width: 72,
+                height: 72,
+                decoration: const BoxDecoration(
+                  color: FixlyColors.mint,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  queued ? Icons.cloud_off_outlined : Icons.check,
+                  size: 38,
+                  color: FixlyColors.green,
+                ),
+              ),
+              const SizedBox(height: 24),
+              SectionHeader(
+                title: queued ? 'Report queued' : 'Report sent',
+                subtitle: queued
+                    ? 'No connection right now. Your $category report is '
+                          'saved on this device and will be sent to '
+                          '${department ?? 'the responsible department'} '
+                          'automatically when you reconnect.'
+                    : reportId == null
+                    ? 'Your $category report was assigned to the '
+                          'responsible department. Follow its progress in '
+                          'My Reports.'
+                    : 'Your $category report #${shortReportId(reportId!)} '
+                          'was routed to ${department ?? 'the responsible department'}. '
+                          'Follow its progress in My Reports.',
+              ),
+              const Spacer(),
+              PrimaryButton(
+                label: 'Done',
+                onPressed: () =>
+                    Navigator.of(context).popUntil((route) => route.isFirst),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -1,16 +1,29 @@
-# Integrating this UI with the existing Fixly backend
+# Firebase integration
 
-The separate Codex repository described in the prior audit already contains `connected_app.dart`, `cloud_runtime.dart`, SQLite outbox code, backend Cloud Functions, Firestore rules and dashcam inference scaffolding.
+Fixly runs on the team's Firebase project **fixly-691c0**, on the free
+**Spark** plan only — never upgrade to Blaze. Only Firebase Authentication
+(email/password) and Cloud Firestore are used; no Cloud Storage and no
+Cloud Functions.
 
-**Do not replace them with the local demo store.** Instead:
+The full guide — data model (`users/{uid}`, `reports/{id}`), roles,
+creating staff accounts in the admin web panel, first-admin bootstrap in
+the Firebase console, deploying the security rules, console-access
+checks, and local emulators — is in
+[`firebase/README.md`](firebase/README.md). That file is the single source
+of truth; this page is just a pointer so the two never contradict.
 
-1. Keep the existing Firebase initialization and sign-in implementation, and use the new splash/auth UI to call the existing authentication service.
-2. Read user role and department from trusted Firestore account profiles; do not trust any client-supplied employee/admin role.
-3. Reuse the existing SQLite evidence outbox, GPS timestamps, retry receipts and upload transport instead of `LocalStore.addReport` for authenticated citizen observations.
-4. Replace the `CameraPage` review category placeholder with output from the actual deployed YOLO/LiteRT detector, but don't assume a class is detected unless inference succeeds.
-5. Connect Gallery and Live Camera captures to that same model adapter.
-6. Add autonomous camera frame sampling/tracking, evidence gathering, deduplication and offline queue as a **separate verified milestone**; never require driver interaction after session start.
-7. Use authenticated, department-scoped employee assignments and server-enforced required evidence and resolution review.
-8. Test on Redmi Note 13 Pro 4G (Helio G99-Ultra), then benchmark on iQOO Neo 10 as the primary AI-performance target.
+Quick map:
 
-Only after end-to-end device tests should the application advertise automatic AI reporting or cloud synchronization as active.
+| Piece | Where |
+| --- | --- |
+| Firestore security rules + indexes | `firebase/firestore.rules`, `firebase/firestore.indexes.json` |
+| Rules/indexes paths + emulator ports (Auth 9099, Firestore 8080, UI on) | `firebase.json` (repo root) |
+| Default Firebase project (`fixly-691c0`) | `.firebaserc` (repo root) |
+| Web dashboard config (public by design) | `web-admin/src/firebase.ts` |
+| Mobile app config (FlutterFire-generated) | `lib/firebase_options.dart` |
+
+Rules are not live until someone with console/CLI access to fixly-691c0
+publishes them (`firebase deploy --only firestore:rules`, or paste into
+Firestore Database → Rules in the console). The Email/Password sign-in
+provider must also be enabled in the console. See the checklist at the
+top of `firebase/README.md`.
