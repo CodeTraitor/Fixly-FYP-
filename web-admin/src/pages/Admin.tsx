@@ -939,14 +939,58 @@ export function EscalationDetail({ navigate, id }: { navigate: Navigate; id?: st
 
 export function Analytics() {
   const { data: allReports, error: reportsError } = useAllReports();
+  // Live top metrics, computed from every report (admins may read them
+  // all). Definitions:
+  // - Total reports: every report in Firestore.
+  // - Verification rate: citizen-verified reports as a share of total.
+  // - Duplicate merges: duplicates absorbed (mergedCount). Dedup does
+  //   not write mergedCount yet, so this is honestly 0 until it does.
+  // - Median resolution: median days from createdAt to the verified
+  //   history entry (else last update), over verified reports only;
+  //   '—' until at least one report is verified.
+  const reports = allReports ?? [];
+  const loading = !allReports && !reportsError;
+  const totalReports = reports.length;
+  const verifiedReports = reports.filter((r) => r.status === 'verified').length;
+  const verificationRate = totalReports === 0
+    ? '—'
+    : `${Math.round((verifiedReports / totalReports) * 100)}%`;
+  const duplicateMerges = reports.reduce((sum, r) => sum + r.mergedCount, 0);
+  const resolutionDays = reports
+    .map((r) => {
+      const verified = verifiedAt(r);
+      if (!r.createdAt || !verified) return null;
+      const days = (verified.getTime() - r.createdAt.getTime()) / DAY_MS;
+      return days >= 0 ? days : null;
+    })
+    .filter((days): days is number => days !== null)
+    .sort((a, b) => a - b);
+  const medianResolution = resolutionDays.length === 0
+    ? '—'
+    : (() => {
+      const mid = Math.floor(resolutionDays.length / 2);
+      const median = resolutionDays.length % 2 === 1
+        ? resolutionDays[mid]
+        : (resolutionDays[mid - 1] + resolutionDays[mid]) / 2;
+      return `${median.toFixed(1)} days`;
+    })();
+  const metric = (value: string | number) => (loading ? '…' : value);
   return (
     <>
       <PageHeader title="Analytics" subtitle="System-wide reporting, review, and resolution trends." />
       <div className="metric-grid">
-        <MetricCard label="Reports this week" value={398} note="Up 12% on last week" icon="report" strong />
-        <MetricCard label="Auto-assignment rate" value="81%" note="Confidence above 45%" icon="bolt" />
-        <MetricCard label="Duplicate merges" value={37} note="Same issue within 100 m" icon="copy" />
-        <MetricCard label="Median resolution" value="3.2 days" note="Report to verified closure" icon="clock" />
+        <MetricCard label="Total reports" value={metric(totalReports)}
+          note="All citizen reports received" icon="report" strong />
+        <MetricCard label="Verification rate" value={metric(verificationRate)}
+          note={loading ? 'Loading live reports…' : totalReports === 0
+            ? 'No reports yet'
+            : `${verifiedReports} of ${totalReports} citizen-verified`} icon="bolt" />
+        <MetricCard label="Duplicate merges" value={metric(duplicateMerges)}
+          note="Duplicates absorbed by dedup" icon="copy" />
+        <MetricCard label="Median resolution" value={metric(medianResolution)}
+          note={loading ? 'Loading live reports…' : resolutionDays.length === 0
+            ? 'No verified closures yet'
+            : 'Report to verified closure'} icon="clock" />
       </div>
       <div className="split-2-1">
         <Panel title="Reports received" subtitle="Daily volume across all departments, last 7 days">
