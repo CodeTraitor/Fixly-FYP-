@@ -195,6 +195,111 @@ void main() {
     });
   });
 
+  group('locality routing rules', () {
+    RoutingRule rule({
+      String id = 'rule-1',
+      String locality = 'Model Town',
+      String category = 'Pothole',
+      String department = 'Sanitation',
+      String priority = 'High',
+      bool active = true,
+    }) => RoutingRule(
+      id: id,
+      locality: locality,
+      category: category,
+      department: department,
+      priority: priority,
+      active: active,
+    );
+
+    test('normalizeLocality ignores city suffix, case and spacing', () {
+      expect(normalizeLocality('  Model   Town , Lahore'), 'model town');
+      expect(normalizeLocality('Johar Town'), 'johar town');
+      expect(normalizeLocality(''), '');
+    });
+
+    test('matching active rule wins over category routing', () {
+      final selected = selectRoutingRule(
+        [rule()],
+        locality: 'Model Town, Lahore',
+        category: 'Pothole',
+      );
+      expect(selected?.department, 'Sanitation');
+      expect(selected?.priority, 'High');
+    });
+
+    test('inactive, other-category and other-locality rules do not match', () {
+      expect(
+        selectRoutingRule(
+          [rule(active: false)],
+          locality: 'Model Town',
+          category: 'Pothole',
+        ),
+        isNull,
+      );
+      expect(
+        selectRoutingRule(
+          [rule(category: 'Garbage')],
+          locality: 'Model Town',
+          category: 'Pothole',
+        ),
+        isNull,
+      );
+      expect(
+        selectRoutingRule(
+          [rule(locality: 'Garden Town')],
+          locality: 'Model Town',
+          category: 'Pothole',
+        ),
+        isNull,
+      );
+    });
+
+    test('highest priority matching rule wins', () {
+      final selected = selectRoutingRule(
+        [
+          rule(id: 'low', priority: 'Low', department: 'Street Lighting'),
+          rule(id: 'high', priority: 'High'),
+        ],
+        locality: 'model town',
+        category: 'Pothole',
+      );
+      expect(selected?.id, 'high');
+    });
+
+    test('buildReportDocument stores rule routing, else category fallback', () {
+      final now = DateTime(2026, 12, 20, 21, 42);
+      final routed = buildReportDocument(
+        citizenId: 'citizen-1',
+        citizenName: 'Mahad Akbar',
+        category: 'Pothole',
+        locality: 'Model Town, Lahore',
+        description: 'Deep pothole',
+        source: 'photo',
+        now: now,
+        routedDepartment: 'Sanitation',
+        routingRuleId: 'rule-1',
+        routingPriority: 'High',
+      );
+      expect(routed['department'], 'Sanitation');
+      expect(routed['routingRuleId'], 'rule-1');
+      expect(routed['routingPriority'], 'High');
+
+      final fallback = buildReportDocument(
+        citizenId: 'citizen-1',
+        citizenName: 'Mahad Akbar',
+        category: 'Pothole',
+        locality: 'Model Town, Lahore',
+        description: 'Deep pothole',
+        source: 'photo',
+        now: now,
+      );
+      expect(fallback['department'], 'Roads Department');
+      expect(fallback['routingRuleId'], isNull);
+      expect(fallback['routingPriority'], isNull);
+    });
+  });
+
   group('status mapping', () {
     test('firestore values round-trip through reportStatusFromValue', () {
       for (final status in [

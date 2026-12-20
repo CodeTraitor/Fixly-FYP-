@@ -23,6 +23,85 @@ String departmentForCategory(String category) {
   };
 }
 
+/// One live locality routing rule (`routingRules/{id}`, managed by the
+/// admin in the web panel). Pure value type so matching is unit tested
+/// without Firestore.
+class RoutingRule {
+  const RoutingRule({
+    required this.id,
+    required this.locality,
+    required this.category,
+    required this.department,
+    required this.priority,
+    required this.active,
+  });
+
+  final String id;
+  final String locality;
+  final String category;
+  final String department;
+
+  /// 'High' | 'Normal' | 'Low'.
+  final String priority;
+  final bool active;
+
+  factory RoutingRule.fromDoc(String id, Map<String, dynamic> data) {
+    String text(Object? v) => v is String ? v : '';
+    return RoutingRule(
+      id: id,
+      locality: text(data['locality']),
+      category: text(data['category']),
+      department: text(data['department']),
+      priority: text(data['priority']).isEmpty
+          ? 'Normal'
+          : text(data['priority']),
+      active: data['active'] == true,
+    );
+  }
+}
+
+/// Locality comparison key: only the part before the first comma,
+/// trimmed, single-spaced, lower-cased — so "Model Town, Lahore"
+/// matches a rule for "Model Town". The web admin and the Firestore
+/// rules apply the same rule.
+String normalizeLocality(String locality) => locality
+    .split(',')
+    .first
+    .trim()
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .toLowerCase();
+
+int _priorityRank(String priority) => switch (priority) {
+  'High' => 0,
+  'Normal' => 1,
+  'Low' => 2,
+  _ => 1,
+};
+
+/// The active rule routing [category] reports in [locality], or null
+/// when none matches (the caller then falls back to
+/// [departmentForCategory]). If several rules match, the highest
+/// priority wins; ties keep the first, so the result is stable.
+RoutingRule? selectRoutingRule(
+  List<RoutingRule> rules, {
+  required String locality,
+  required String category,
+}) {
+  final key = normalizeLocality(locality);
+  if (key.isEmpty) return null;
+  RoutingRule? best;
+  for (final rule in rules) {
+    if (!rule.active || rule.category != category) continue;
+    if (normalizeLocality(rule.locality) != key) continue;
+    if (rule.department.isEmpty) continue;
+    if (best == null ||
+        _priorityRank(rule.priority) < _priorityRank(best.priority)) {
+      best = rule;
+    }
+  }
+  return best;
+}
+
 /// Firestore `status` value -> [ReportStatus]. Unknown or missing
 /// values read as [ReportStatus.submitted] (the start of the
 /// lifecycle) rather than crashing the list.
@@ -118,13 +197,25 @@ Map<String, dynamic> buildReportDocument({
   double? longitude,
   double? gpsAccuracyM,
   String? photoHash,
+  String? routedDepartment,
+  String? routingRuleId,
+  String? routingPriority,
 }) {
   final timestamp = Timestamp.fromDate(now);
   return {
     'citizenId': citizenId,
     'citizenName': citizenName,
     'category': category,
-    'department': departmentForCategory(category),
+    // Locality rule first (when one matched); otherwise the fixed
+    // category -> department fallback.
+    'department': routedDepartment ?? departmentForCategory(category),
+    // Only present when a locality rule matched. Omitting them on the
+    // category fallback keeps the document identical to the pre-routing
+    // shape, so reports still submit before the updated Firestore
+    // rules are published (the rule lookup itself is denied until
+    // then, which also lands here).
+    if (routingRuleId != null) 'routingRuleId': routingRuleId,
+    if (routingPriority != null) 'routingPriority': routingPriority,
     'locality': locality.trim(),
     // Device GPS when a fix was available; null otherwise. The
     // locality text above stays citizen-editable either way.
@@ -267,7 +358,8 @@ String friendlyReportError(String code) {
 /// (screenshots, mock states) keep showing mock data and never touch
 /// Firebase — the same pattern as `AuthService`.
 abstract class ReportService {
-  /// Creates a report routed to the category's department and
+  /// Creates a report routed by the active locality + category rule
+  /// when one matches, otherwise to the category's department, and
   /// returns the new document id. [source] is `photo`, `manual` or
   /// `dashcam`. Coordinates/photo hash are attached when available.
   ///
@@ -322,6 +414,34 @@ class FirebaseReportService implements ReportService {
   CollectionReference<Map<String, dynamic>> get _reports =>
       _firestore.collection('reports');
 
+  /// Active locality rule for this submission, or null to fall back to
+  /// category routing. Best effort: rules not published yet, offline,
+  /// or any Firestore error must never block a citizen report, so
+  /// every failure reads as "no rule".
+  Future<RoutingRule?> _lookupRoutingRule({
+    required String locality,
+    required String category,
+  }) async {
+    try {
+      final snapshot = await _firestore
+          .collection('routingRules')
+          .where('category', isEqualTo: category)
+          .where('active', isEqualTo: true)
+          .get()
+          .timeout(const Duration(seconds: 3));
+      return selectRoutingRule(
+        [
+          for (final doc in snapshot.docs)
+            RoutingRule.fromDoc(doc.id, doc.data()),
+        ],
+        locality: locality,
+        category: category,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   @override
   Future<String> createReport({
     required String citizenId,
@@ -337,6 +457,10 @@ class FirebaseReportService implements ReportService {
     String? reportId,
   }) async {
     try {
+      final rule = await _lookupRoutingRule(
+        locality: locality,
+        category: category,
+      );
       final document = buildReportDocument(
         citizenId: citizenId,
         citizenName: citizenName,
@@ -349,6 +473,9 @@ class FirebaseReportService implements ReportService {
         longitude: longitude,
         gpsAccuracyM: gpsAccuracyM,
         photoHash: photoHash,
+        routedDepartment: rule?.department,
+        routingRuleId: rule?.id,
+        routingPriority: rule?.priority,
       );
       if (reportId != null) {
         await _reports.doc(reportId).set(document);

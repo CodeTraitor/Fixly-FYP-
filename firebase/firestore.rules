@@ -6,18 +6,28 @@ rules_version = '2';
 //   users/{uid}     { name, email, role: admin|officer|employee|citizen,
 //                     department (officer/employee only), createdAt }
 //   reports/{id}    { citizenId, citizenName, category, department,
-//                     locality, latitude, longitude, gpsAccuracyM,
-//                     description, source, status, severity,
-//                     assignedEmployeeId, assignedEmployeeName,
-//                     createdAt, updatedAt, history[], photoUrl, photoHash }
+//                     routingRuleId, routingPriority, locality,
+//                     latitude, longitude, gpsAccuracyM, description,
+//                     source, status, severity, assignedEmployeeId,
+//                     assignedEmployeeName, createdAt, updatedAt,
+//                     history[], photoUrl, photoHash }
+//   routingRules/{id} { locality, category, department,
+//                     priority: High|Normal|Low, active, createdAt }
 //
 // Access summary:
 //   - Signed-in users read their own users/{uid} document.
 //   - Citizens create only their own profile, role 'citizen', email
 //     matching their auth token; admins manage all user documents.
 //   - Citizens create reports only with validated fields: status pinned
-//     to 'submitted', severity/assignment empty, category routed to its
-//     department, capped strings, in-range GPS, SHA-256 photoHash.
+//     to 'submitted', severity/assignment empty, capped strings,
+//     in-range GPS, SHA-256 photoHash. Routing is either the fixed
+//     category -> department fallback (routingRuleId null) or an active
+//     routingRules document whose locality + category match the report
+//     and whose department/priority are copied exactly — a citizen
+//     cannot invent a department.
+//   - routingRules: any signed-in user may read (mobile checks rules
+//     before submitting); only admins create/update/delete, with the
+//     validated shape below.
 //   - Staff update only status/assignment/history/updatedAt, with a
 //     status-transition allowlist; assignment changes are officer-only.
 //     Severity, mergedCount, category, department, citizen and locality
@@ -102,9 +112,50 @@ service cloud.firestore {
             || isString(entry.get('note', ''), 0, 500));
     }
 
+    // Locality match, same rule as the apps: the part before the first
+    // comma, trimmed and lower-cased ("Model Town, Lahore" matches a
+    // "Model Town" rule).
+    function localityKey(value) {
+      return value.split(',')[0].trim().lower();
+    }
+
+    function validRouting(data) {
+      let ruleId = data.get('routingRuleId', null);
+      let rule = (ruleId is string
+            && exists(/databases/$(database)/documents/routingRules/$(ruleId)))
+        ? get(/databases/$(database)/documents/routingRules/$(ruleId)).data
+        : {};
+      return (ruleId == null
+            && data.department == departmentForCategory(data.category)
+            && data.get('routingPriority', null) == null)
+        || (ruleId is string
+            && isString(ruleId, 1, 128)
+            && rule.get('active', false) == true
+            && rule.get('category', '') == data.category
+            && rule.get('department', '') == data.department
+            && rule.get('priority', '') == data.get('routingPriority', null)
+            && localityKey(rule.get('locality', ''))
+               == localityKey(data.locality));
+    }
+
+    function validRoutingRule(data) {
+      return data.keys().hasOnly(['locality', 'category', 'department',
+                                  'priority', 'active', 'createdAt'])
+        && data.keys().hasAll(['locality', 'category', 'department',
+                               'priority', 'active', 'createdAt'])
+        && isString(data.locality, 1, 200)
+        && departmentForCategory(data.category) != ''
+        && data.department in ['Roads Department', 'Sanitation',
+                                'Street Lighting', 'Water & Sewerage']
+        && data.priority in ['High', 'Normal', 'Low']
+        && data.active is bool
+        && data.createdAt is timestamp;
+    }
+
     function validNewReport(data) {
       return data.keys().hasOnly([
           'citizenId', 'citizenName', 'category', 'department',
+          'routingRuleId', 'routingPriority',
           'locality', 'latitude', 'longitude', 'gpsAccuracyM',
           'description', 'source', 'status', 'severity',
           'assignedEmployeeId', 'assignedEmployeeName',
@@ -118,7 +169,7 @@ service cloud.firestore {
         && data.citizenId == request.auth.uid
         && isString(data.citizenName, 1, 100)
         && departmentForCategory(data.category) != ''
-        && data.department == departmentForCategory(data.category)
+        && validRouting(data)
         && isString(data.locality, 1, 200)
         && isString(data.description, 0, 2000)
         && data.source in ['photo', 'manual', 'dashcam']
@@ -247,6 +298,21 @@ service cloud.firestore {
             && request.resource.data.history.size()
                  <= resource.data.get('history', []).size() + 1);
 
+      allow delete: if isAdmin();
+    }
+
+    match /routingRules/{ruleId} {
+      // Signed-in read: the mobile app checks locality + category
+      // rules before submitting. Admin-only write, validated shape;
+      // createdAt is pinned at creation and immutable on update
+      // (deactivate/reactivate only flips `active`).
+      allow get, list: if signedIn();
+      allow create: if isAdmin()
+        && validRoutingRule(request.resource.data)
+        && request.resource.data.createdAt == request.time;
+      allow update: if isAdmin()
+        && validRoutingRule(request.resource.data)
+        && request.resource.data.createdAt == resource.data.createdAt;
       allow delete: if isAdmin();
     }
 

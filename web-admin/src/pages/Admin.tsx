@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import type { Navigate } from '../data';
 import {
-  auditLog, merges, observations, routingRules,
+  auditLog, merges, observations,
 } from '../data';
 import { auth, db } from '../firebase';
 import {
@@ -14,10 +14,15 @@ import {
   escalateReport, shortReportId, statusLabel, useAllReports, useReport,
 } from '../reports';
 import type { LiveReport } from '../reports';
+import {
+  CATEGORY_DEPARTMENTS, REPORT_CATEGORIES, ROUTING_PRIORITIES,
+  addRoutingRule, friendlyRoutingError, normalizeLocality,
+  setRoutingRuleActive, subscribeRoutingRules,
+} from '../routing';
+import type { RoutingPriority, RoutingRule } from '../routing';
 import Chart from '../components/Chart';
 import DataTable from '../components/DataTable';
 import Icon from '../components/Icon';
-import MapPanel from '../components/MapPanel';
 import MetricCard from '../components/MetricCard';
 import StatusPill from '../components/StatusPill';
 import { EvidencePhoto, Facts, GhostButton, PageHeader, Panel, PrimaryButton, Toolbar } from '../components/ui';
@@ -594,25 +599,231 @@ export function EditAccess({ navigate, id }: { navigate: Navigate; id?: string }
 }
 
 export function LocalityRouting() {
+  const [rules, setRules] = useState<RoutingRule[] | null>(null);
+  const [rulesError, setRulesError] = useState<string | null>(null);
+  const { data: allReports, error: reportsError } = useAllReports();
+  const [showForm, setShowForm] = useState(false);
+  const [locality, setLocality] = useState('');
+  const [category, setCategory] = useState<string>(REPORT_CATEGORIES[0]);
+  const [department, setDepartment] = useState<string>(
+    CATEGORY_DEPARTMENTS[REPORT_CATEGORIES[0]],
+  );
+  const [priority, setPriority] = useState<RoutingPriority>('Normal');
+  const [saving, setSaving] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+
+  useEffect(() => subscribeRoutingRules(
+    (live) => { setRules(live); setRulesError(null); },
+    (err) => setRulesError(friendlyRoutingError(err)),
+  ), []);
+
+  const activeRules = (rules ?? []).filter((r) => r.active);
+  // Coverage is computed from real data only: every locality seen on a
+  // report or named by a rule, with its report count and whether an
+  // active rule covers it. No locality is invented here.
+  const coverage = (() => {
+    const byKey = new Map<string, {
+      locality: string; reports: number; activeRules: number;
+    }>();
+    const ensure = (name: string) => {
+      const key = normalizeLocality(name);
+      if (!key) return null;
+      const entry = byKey.get(key) ?? { locality: name.trim(), reports: 0, activeRules: 0 };
+      byKey.set(key, entry);
+      return entry;
+    };
+    for (const report of allReports ?? []) {
+      const entry = ensure(report.locality);
+      if (entry) entry.reports += 1;
+    }
+    for (const rule of activeRules) {
+      const entry = ensure(rule.locality);
+      if (entry) entry.activeRules += 1;
+    }
+    return [...byKey.values()].sort((a, b) =>
+      b.reports - a.reports || a.locality.localeCompare(b.locality));
+  })();
+  const reportLocalities = [...new Set(
+    (allReports ?? []).map((r) => r.locality.trim()).filter(Boolean),
+  )].sort();
+
+  const submit = async () => {
+    setFormError(null);
+    setSuccess(null);
+    const name = locality.trim();
+    if (!name) {
+      setFormError('Enter a locality for this rule.');
+      return;
+    }
+    const duplicate = activeRules.some((r) =>
+      normalizeLocality(r.locality) === normalizeLocality(name)
+      && r.category === category);
+    if (duplicate) {
+      setFormError(
+        `An active rule already routes ${category} reports in ${name}. `
+        + 'Deactivate it first if this rule should replace it.',
+      );
+      return;
+    }
+    setSaving(true);
+    try {
+      await addRoutingRule({ locality: name, category, department, priority });
+      setSuccess(
+        `Rule added: ${category} reports in ${name} now route to `
+        + `${department} (${priority} priority).`,
+      );
+      setLocality('');
+      setShowForm(false);
+    } catch (err) {
+      setFormError(friendlyRoutingError(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggle = async (rule: RoutingRule) => {
+    setFormError(null);
+    setSuccess(null);
+    setTogglingId(rule.id);
+    try {
+      await setRoutingRuleActive(rule.id, !rule.active);
+      setSuccess(rule.active
+        ? `Rule deactivated: ${rule.category} in ${rule.locality} falls `
+          + 'back to category routing.'
+        : `Rule reactivated: ${rule.category} in ${rule.locality} routes `
+          + `to ${rule.department}.`);
+    } catch (err) {
+      setFormError(friendlyRoutingError(err));
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
   return (
     <>
       <PageHeader title="Locality routing"
-        subtitle="Category and locality decide which department receives a report."
-        action={<PrimaryButton>Add routing rule</PrimaryButton>} />
-      <div className="split-2-1">
-        <Panel title="Routing rules">
-          <DataTable
-            columns={[
-              { header: 'Locality', render: (r) => <strong>{r.locality}</strong> },
-              { header: 'Category', render: (r) => r.category },
-              { header: 'Department', render: (r) => r.department },
-              { header: 'Priority', render: (r) => <StatusPill status={r.priority} /> },
-              { header: 'Status', render: (r) => <StatusPill status={r.status} /> },
-            ]}
-            rows={routingRules} />
+        subtitle="An active locality + category rule decides the department first; reports with no matching rule fall back to category routing."
+        action={(
+          <PrimaryButton onClick={() => setShowForm((v) => !v)}>
+            {showForm ? 'Hide form' : 'Add routing rule'}
+          </PrimaryButton>
+        )} />
+      {showForm && (
+        <Panel title="New routing rule"
+          subtitle="Applies to new reports whose locality matches (the part before the first comma, case-insensitive) and whose category matches.">
+          <form className="form-grid" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+            <label>Locality
+              <input required autoComplete="off" list="report-localities"
+                placeholder="Enter locality"
+                value={locality} disabled={saving}
+                onChange={(e) => setLocality(e.target.value)} />
+              <datalist id="report-localities">
+                {reportLocalities.map((name) => <option key={name} value={name} />)}
+              </datalist>
+            </label>
+            <label>Category
+              <select disabled={saving} value={category}
+                onChange={(e) => {
+                  setCategory(e.target.value);
+                  setDepartment(CATEGORY_DEPARTMENTS[e.target.value] ?? department);
+                }}>
+                {REPORT_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </label>
+            <label>Department
+              <select disabled={saving} value={department}
+                onChange={(e) => setDepartment(e.target.value)}>
+                {DEPARTMENTS.map((d) => <option key={d} value={d}>{d}</option>)}
+              </select>
+            </label>
+            <label>Priority
+              <select disabled={saving} value={priority}
+                onChange={(e) => setPriority(e.target.value as RoutingPriority)}>
+                {ROUTING_PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
+            </label>
+            <div className="button-row">
+              <button type="submit" className="btn-primary" disabled={saving}>
+                {saving ? 'Adding…' : 'Add rule'}
+              </button>
+            </div>
+            {formError && <p className="notice-error" role="alert">{formError}</p>}
+          </form>
         </Panel>
-        <Panel title="Coverage" subtitle="Lahore localities with active routing">
-          <MapPanel />
+      )}
+      {success && <p className="notice-success" role="status">{success}</p>}
+      {!showForm && formError && <p className="notice-error" role="alert">{formError}</p>}
+      <div className="split-2-1">
+        <Panel title="Routing rules"
+          subtitle="Live from Firestore routingRules. Deactivated rules stay listed but never route a report.">
+          {rulesError && <p className="notice-error" role="alert">{rulesError}</p>}
+          {rules === null && !rulesError && <p className="muted">Loading routing rules…</p>}
+          {rules !== null && rules.length === 0 && (
+            <p className="empty-state">
+              No routing rules yet. Every report currently uses category
+              routing; add a rule to route a locality differently.
+            </p>
+          )}
+          {rules !== null && rules.length > 0 && (
+            <DataTable
+              columns={[
+                { header: 'Locality', render: (r: RoutingRule) => <strong>{r.locality}</strong> },
+                { header: 'Category', render: (r: RoutingRule) => r.category },
+                { header: 'Department', render: (r: RoutingRule) => r.department },
+                { header: 'Priority', render: (r: RoutingRule) => <StatusPill status={r.priority} /> },
+                {
+                  header: 'Status',
+                  render: (r: RoutingRule) => (
+                    <StatusPill status={r.active ? 'Active' : 'Inactive'} />
+                  ),
+                },
+                {
+                  header: 'Action',
+                  render: (r: RoutingRule) => (
+                    <button type="button" className="btn-ghost"
+                      disabled={togglingId === r.id}
+                      onClick={() => void toggle(r)}>
+                      {togglingId === r.id
+                        ? 'Saving…'
+                        : r.active ? 'Deactivate' : 'Reactivate'}
+                    </button>
+                  ),
+                },
+              ]}
+              rows={rules}
+              footer={`${activeRules.length} active of ${rules.length} rules`} />
+          )}
+        </Panel>
+        <Panel title="Coverage"
+          subtitle="Localities from real reports and active rules">
+          {reportsError && <p className="notice-error" role="alert">{reportsError}</p>}
+          {allReports === null && !reportsError && rules === null && (
+            <p className="muted">Loading coverage…</p>
+          )}
+          {coverage.length === 0 && (allReports !== null || rules !== null) && (
+            <p className="empty-state">
+              No report localities or active rules yet, so there is no
+              coverage to show.
+            </p>
+          )}
+          {coverage.length > 0 && (
+            <DataTable
+              columns={[
+                { header: 'Locality', render: (c) => <strong>{c.locality}</strong> },
+                { header: 'Reports', render: (c) => c.reports },
+                { header: 'Active rules', render: (c) => c.activeRules },
+                {
+                  header: 'Coverage',
+                  render: (c) => (
+                    <StatusPill status={c.activeRules > 0 ? 'Covered' : 'Category fallback'} />
+                  ),
+                },
+              ]}
+              rows={coverage}
+              footer={`${coverage.filter((c) => c.activeRules > 0).length} of ${coverage.length} localities covered by an active rule`} />
+          )}
         </Panel>
       </div>
     </>

@@ -14,8 +14,9 @@ export interface Route {
 
 export type Navigate = (route: Route) => void;
 
-// Admin overview metrics/chart, the departments table, and the
-// complaints/escalations page are live
+// Admin overview metrics/chart, the departments table, the
+// complaints/escalations page, and locality routing (src/routing.ts)
+// are live
 // (pages/Admin.tsx, computed from all reports + staff accounts, with
 // department names from staff.ts DEPARTMENTS); only the pages below
 // still use mock data.
@@ -35,22 +36,6 @@ export const staff: StaffMember[] = [
   { id: 'STF-021', name: 'Imran Khalid', role: 'Department officer', department: 'Sanitation', access: 'Department workspace', status: 'Active' },
   { id: 'STF-033', name: 'Ayesha Noor', role: 'AI reviewer', department: 'Administration', access: 'AI review', status: 'Active' },
   { id: 'STF-041', name: 'Danish Ali', role: 'AI reviewer', department: 'Administration', access: 'AI review', status: 'Invited' },
-];
-
-export interface RoutingRule {
-  locality: string;
-  category: string;
-  department: string;
-  priority: string;
-  status: string;
-}
-
-export const routingRules: RoutingRule[] = [
-  { locality: 'Model Town', category: 'Pothole', department: 'Roads Department', priority: 'High', status: 'Active' },
-  { locality: 'Garden Town', category: 'Pothole', department: 'Roads Department', priority: 'Normal', status: 'Active' },
-  { locality: 'Township', category: 'Garbage', department: 'Sanitation', priority: 'Normal', status: 'Active' },
-  { locality: 'Johar Town', category: 'Streetlight', department: 'Street Lighting', priority: 'Normal', status: 'Active' },
-  { locality: 'Model Town', category: 'Sewage leak', department: 'Water & Sewerage', priority: 'High', status: 'Active' },
 ];
 
 export interface Observation {
