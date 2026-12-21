@@ -1,0 +1,27 @@
+name: Build Fixly APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [apk-tflite-build]
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: subosito/flutter-action@v2
+        with: {flutter-version: '3.38.5', channel: stable, cache: true}
+      - name: Download TFLite model
+        run: |
+          mkdir -p assets/models
+          curl -fL "https://muse.ai/files/1430039420193173/4318233298478610/zgqy6duy3shmelzddj0kd6j2/fixly_merged.tflite" -o assets/models/fixly_merged.tflite
+          echo "196d73ebf9923e9a66ab45521314a35583f2a6ede0980a177a9e22f00ec9b284  assets/models/fixly_merged.tflite" | sha256sum -c -
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fixly-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
