@@ -133,6 +133,14 @@ class FakeLocationService implements LocationService {
 
   @override
   Future<GeoFix?> currentFix() async => fix;
+
+  @override
+  Stream<GeoFix> watchFixes() =>
+      fix == null ? const Stream.empty() : Stream.value(fix!);
+
+  @override
+  Future<String?> reverseLocality(double latitude, double longitude) async =>
+      fix?.reverseLocality;
 }
 
 class ThrowingPermissionGateway extends FakePermissionGateway {
@@ -509,8 +517,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('While using the app'));
-    await tester.pumpAndSettle();
+    // No custom popup: official request fires automatically.
+    expect(find.text('While using the app'), findsNothing);
+    expect(gateway.cameraRequests, 1);
     expect(find.text('Access needed'), findsOneWidget);
     await tester.tap(find.text('Open Android settings'));
     await tester.pumpAndSettle();
@@ -529,11 +538,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('While using the app'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining("device's location"), findsOneWidget);
-    await tester.tap(find.text('Only this time'));
-    await tester.pumpAndSettle();
+    expect(find.text('While using the app'), findsNothing);
+    expect(gateway.cameraRequests, 1);
+    expect(gateway.locationRequests, 1);
     expect(find.text('Dashcam preview'), findsWidgets);
   });
 
@@ -578,7 +585,7 @@ void main() {
     expect(field.obscureText, isTrue);
   });
 
-  testWidgets('permission check failure shows prompt, not spinner trap', (
+  testWidgets('permission failure reaches recovery, not spinner trap', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -593,7 +600,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byType(CircularProgressIndicator), findsNothing);
-    expect(find.textContaining('Allow Fixly'), findsOneWidget);
+    expect(find.textContaining('Allow Fixly'), findsNothing);
+    expect(find.text('Access needed'), findsOneWidget);
   });
 
   testWidgets('already-granted camera permission skips every prompt', (

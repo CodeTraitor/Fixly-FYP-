@@ -14,7 +14,8 @@ export '../../models/capture.dart' show CaptureSource, CapturedImage;
 
 /// Opens the rear camera at medium resolution. Throws when permission
 /// is denied or no camera exists; callers show the error state.
-Future<CameraController> _openRearCamera() async {
+/// Shared by the photo camera page and the dashcam session.
+Future<CameraController> openRearCamera() async {
   var permission = await Permission.camera.status;
   if (!permission.isGranted) permission = await Permission.camera.request();
   if (!permission.isGranted) {
@@ -68,7 +69,7 @@ class _LiveCameraPreviewState extends State<LiveCameraPreview>
 
   Future<void> _start() async {
     try {
-      final camera = await _openRearCamera();
+      final camera = await openRearCamera();
       if (!mounted) {
         await camera.dispose();
         return;
@@ -226,45 +227,23 @@ class DetectedObject {
   final double confidence;
   final Rect normalizedRect; // Relative coordinates (0.0 to 1.0)
   final Color color;
+
+  /// Overlay box for a real model [Detection] — the only way boxes
+  /// are created in the live camera/dashcam paths.
+  factory DetectedObject.fromDetection(Detection d) => DetectedObject(
+    label: d.category,
+    confidence: d.confidence,
+    normalizedRect: d.normalizedRect,
+    color: detectionOverlayColor(d.classIndex),
+  );
 }
 
-typedef LiveDetectionState = ({
-  bool available,
-  int? latencyMs,
-  List<DetectedObject> objects,
-});
-
-/// Resolves one live-inference attempt into overlay state.
-///
-/// An unavailable result or a thrown inference failure always clears
-/// the overlay: boxes from an earlier frame must never remain visible
-/// as though they were current detections.
-Future<LiveDetectionState> resolveLiveDetectionState(
-  Future<DetectionResult> inference,
-  DetectedObject Function(Detection detection) toOverlay,
-) async {
-  try {
-    final result = await inference;
-    if (!result.available) {
-      return (
-        available: false,
-        latencyMs: null,
-        objects: const <DetectedObject>[],
-      );
-    }
-    return (
-      available: true,
-      latencyMs: result.latencyMs,
-      objects: result.detections.map(toOverlay).toList(),
-    );
-  } catch (_) {
-    return (
-      available: false,
-      latencyMs: null,
-      objects: const <DetectedObject>[],
-    );
-  }
-}
+/// Per-class overlay colour: pothole / garbage / sewage.
+Color detectionOverlayColor(int classIndex) => switch (classIndex) {
+  0 => FixlyColors.lime,
+  1 => Colors.amberAccent,
+  _ => Colors.lightBlueAccent,
+};
 
 class ObjectDetectionPainter extends CustomPainter {
   ObjectDetectionPainter({required this.objects});
@@ -382,8 +361,11 @@ class ObjectDetectionPainter extends CustomPainter {
   bool shouldRepaint(covariant ObjectDetectionPainter oldDelegate) => true;
 }
 
-/// Real camera capture page (team repo): photo mode, gallery pick,
-/// and dashcam video mode.
+/// Real camera capture page: photo mode and gallery pick. The
+/// driving dashcam session is separate (dashcam_screens.dart) — it
+/// runs detection on the frame stream instead of recording video,
+/// because the camera plugin cannot stream frames and record at
+/// the same time on Android.
 ///
 /// On-device YOLO detection (merged pothole/garbage/sewage model)
 /// runs throttled on the live preview and once on each captured or
@@ -391,14 +373,9 @@ class ObjectDetectionPainter extends CustomPainter {
 /// shown and the review screen falls back to manual category
 /// selection — detections are never simulated.
 class CameraPage extends StatefulWidget {
-  const CameraPage({
-    super.key,
-    required this.onCaptured,
-    this.isDashcamMode = false,
-  });
+  const CameraPage({super.key, required this.onCaptured});
 
   final ValueChanged<CapturedImage> onCaptured;
-  final bool isDashcamMode;
 
   @override
   State<CameraPage> createState() => _CameraPageState();
@@ -408,8 +385,6 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   CameraController? _controller;
   bool _loading = true;
   bool _taking = false;
-  bool _isRecording = false;
-  late bool _isDashcamMode;
   String? _error;
   List<DetectedObject> _detectedObjects = [];
   final DetectionService _detection = DetectionService.shared;
@@ -422,7 +397,6 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    _isDashcamMode = widget.isDashcamMode;
     WidgetsBinding.instance.addObserver(this);
     _startCamera();
   }
@@ -434,7 +408,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
       _error = null;
     });
     try {
-      final camera = await _openRearCamera();
+      final camera = await openRearCamera();
       if (!mounted) {
         await camera.dispose();
         return;
@@ -449,10 +423,6 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
       });
 
       await _startLiveDetection(camera);
-
-      if (_isDashcamMode) {
-        await _startRecording();
-      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -462,27 +432,14 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     }
   }
 
-  static const _classColors = [
-    FixlyColors.lime, // pothole
-    Colors.amberAccent, // garbage
-    Colors.lightBlueAccent, // sewage
-  ];
-
-  DetectedObject _toOverlay(Detection d) => DetectedObject(
-    label: d.category,
-    confidence: d.confidence,
-    normalizedRect: d.normalizedRect,
-    color: _classColors[d.classIndex],
-  );
+  DetectedObject _toOverlay(Detection d) => DetectedObject.fromDetection(d);
 
   /// Throttled live inference on preview frames (at most one run
-  /// per 1 s, single-flight). The camera plugin cannot stream
-  /// frames and record video at the same time on Android, so live
-  /// detection pauses while dashcam recording; stale boxes are
-  /// cleared (never shown as live) and photo capture always runs a
-  /// fresh inference on the captured image.
+  /// per 1 s, single-flight). Stale boxes are cleared on failure
+  /// (never shown as live) and photo capture always runs a fresh
+  /// inference on the captured image.
   Future<void> _startLiveDetection(CameraController camera) async {
-    if (_streaming || camera.value.isRecordingVideo) return;
+    if (_streaming) return;
     try {
       await camera.startImageStream((frame) async {
         final now = DateTime.now();
@@ -545,87 +502,12 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     );
   }
 
-  void _clearDetections() {
-    if (!mounted) return;
-    setState(() {
-      _detectedObjects = [];
-      _lastLatencyMs = null;
-    });
-  }
-
-  Future<void> _startRecording() async {
-    final camera = _controller;
-    if (camera == null ||
-        !camera.value.isInitialized ||
-        camera.value.isRecordingVideo) {
-      return;
-    }
-    await _stopLiveDetection();
-    _clearDetections();
-    try {
-      await camera.startVideoRecording();
-      if (mounted) setState(() => _isRecording = true);
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not start video recording: $e')),
-        );
-      }
-    }
-  }
-
-  Future<void> _stopRecording() async {
-    final camera = _controller;
-    if (camera == null || !camera.value.isRecordingVideo) return;
-    setState(() => _taking = true);
-    try {
-      final video = await camera.stopVideoRecording();
-      if (!mounted) return;
-      setState(() => _isRecording = false);
-      // Video is not photo evidence: discard it and capture a fresh
-      // still, then run real detection on that still. No category
-      // is carried over from stale pre-recording boxes.
-      try {
-        await File(video.path).delete();
-      } catch (_) {}
-      final photo = await camera.takePicture();
-      final capture = await _withDetection(
-        File(photo.path),
-        CaptureSource.dashcam,
-      );
-      if (!mounted) return;
-      widget.onCaptured(capture);
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Stop recording failed: $e')));
-      }
-    } finally {
-      if (mounted) setState(() => _taking = false);
-    }
-  }
-
-  Future<void> _toggleMode(bool videoMode) async {
-    if (_isDashcamMode == videoMode) return;
-    if (_isRecording) {
-      await _stopRecording();
-    }
-    if (!mounted) return;
-    _clearDetections();
-    setState(() => _isDashcamMode = videoMode);
-    if (videoMode) {
-      await _startRecording();
-    }
-  }
-
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
       final camera = _controller;
       _controller = null;
-      _isRecording = false;
       _detectedObjects = [];
       _streaming = false;
       camera?.dispose();
@@ -643,7 +525,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
       final photo = await camera.takePicture();
       final capture = await _withDetection(
         File(photo.path),
-        _isDashcamMode ? CaptureSource.dashcam : CaptureSource.camera,
+        CaptureSource.camera,
       );
       if (!mounted) return;
       widget.onCaptured(capture);
@@ -719,20 +601,6 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
             color: Colors.white,
           ),
         ),
-        actions: [
-          IconButton(
-            tooltip: _isDashcamMode
-                ? 'Switch to Photo Mode'
-                : 'Switch to Dashcam Mode',
-            icon: Icon(
-              _isDashcamMode
-                  ? Icons.camera_alt_outlined
-                  : Icons.videocam_outlined,
-              color: Colors.white,
-            ),
-            onPressed: () => _toggleMode(!_isDashcamMode),
-          ),
-        ],
       ),
       body: Column(
         children: [
@@ -819,65 +687,6 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                           style: TextStyle(color: Colors.white),
                         ),
                       ),
-
-                // Live dashcam indicator badge
-                if (_isRecording)
-                  Positioned(
-                    top: 16,
-                    left: 16,
-                    right: 16,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.75),
-                        borderRadius: BorderRadius.circular(30),
-                        border: Border.all(
-                          color: Colors.redAccent.withValues(alpha: 0.8),
-                          width: 1.5,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.fiber_manual_record,
-                            color: Colors.redAccent,
-                            size: 18,
-                          ),
-                          const SizedBox(width: 8),
-                          const Text(
-                            'REC · Dashcam Active',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
-                            ),
-                          ),
-                          const Spacer(),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: FixlyColors.lime,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: const Text(
-                              'Detection paused',
-                              style: TextStyle(
-                                color: FixlyColors.dark,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 10,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
               ],
             ),
           ),
@@ -890,9 +699,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  _isRecording
-                      ? 'Recording · detection paused'
-                      : _detectionAvailable
+                  _detectionAvailable
                       ? 'AI detection on (${_detection.backend})'
                             '${_lastLatencyMs == null ? '' : ' · ${_lastLatencyMs}ms'}'
                       : 'AI model unavailable — category can be '
@@ -927,9 +734,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                     GestureDetector(
                       onTap: _taking || _loading || _error != null
                           ? null
-                          : (_isDashcamMode && _isRecording
-                                ? _stopRecording
-                                : _takePhoto),
+                          : _takePhoto,
                       child: Container(
                         width: 78,
                         height: 78,
@@ -943,29 +748,15 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                             color: FixlyColors.lime,
                             shape: BoxShape.circle,
                           ),
-                          child: Icon(
-                            _isDashcamMode && _isRecording
-                                ? Icons.stop_rounded
-                                : Icons.camera_alt,
+                          child: const Icon(
+                            Icons.camera_alt,
                             color: FixlyColors.dark,
                             size: 32,
                           ),
                         ),
                       ),
                     ),
-                    IconButton(
-                      tooltip: _isDashcamMode
-                          ? 'Dashcam Video Mode'
-                          : 'Photo Mode',
-                      icon: Icon(
-                        _isDashcamMode
-                            ? Icons.videocam
-                            : Icons.photo_camera_outlined,
-                        color: FixlyColors.lime,
-                        size: 28,
-                      ),
-                      onPressed: () => _toggleMode(!_isDashcamMode),
-                    ),
+                    const SizedBox(width: 48),
                   ],
                 ),
               ],

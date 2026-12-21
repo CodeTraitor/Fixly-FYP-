@@ -38,6 +38,17 @@ and local emulators — is in [`firebase/README.md`](firebase/README.md)
 Prerequisites: Flutter stable SDK (Dart 3.4+), Android Studio with an
 emulator or a physical Android device.
 
+The on-device detection model is not committed to git. Download it
+from the `model-v1` GitHub release, rename it, and verify the hash
+before building (CI does exactly this):
+
+```bash
+mkdir -p assets/models
+curl -fL "https://github.com/waris799/Fixly-FYP-/releases/download/model-v1/best.tflite" \
+  -o assets/models/fixly_merged.tflite
+echo "196d73ebf9923e9a66ab45521314a35583f2a6ede0980a177a9e22f00ec9b284  assets/models/fixly_merged.tflite" | sha256sum -c -
+```
+
 ```bash
 flutter pub get
 flutter analyze
@@ -96,9 +107,16 @@ them there. The very first admin is created once in the Firebase console
   gallery capture with GPS coordinates, live Firestore reports
   (submit → auto-route → assign → repair proof → citizen verify/reopen),
   and an offline submission queue. Configured for fixly-691c0.
-  On-device AI detection is not wired into this build yet: the dashcam
-  is a labelled preview that does not detect or record, and photo
-  reports ask the citizen to confirm the category explicitly.
+  On-device AI detection (merged pothole/garbage/sewage YOLOv8
+  model, downloaded from the `model-v1` release — see above) runs
+  live in the camera and the dashcam session: while driving it
+  auto-captures detections with GPS into the offline queue
+  (cooldown/dedup so one issue queues once), and the stop summary
+  lists each capture's classification, confidence and report id
+  for review/discard before sending. Photo reports get a real
+  AI-suggested category the citizen confirms or changes; when the
+  model cannot run, the app says so and falls back to manual
+  selection — detections are never simulated.
 - **Backend rules**: `firebase/firestore.rules` defines the role/
   department access model. It takes effect once published by someone with
   console/CLI access to fixly-691c0 (see `firebase/README.md`); until

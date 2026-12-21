@@ -75,6 +75,44 @@ class DetectionResult {
   Detection? get best => detections.isEmpty ? null : detections.first;
 }
 
+/// One live-frame inference plus, when something was detected, a
+/// JPEG of that exact frame to retain as report evidence. The
+/// evidence is encoded from the same pixels the model saw, so a
+/// dashcam capture can never pair a detection with a different
+/// moment. [jpegBytes] is null when nothing was detected (no
+/// encoding cost on empty frames) or detection was unavailable.
+class FrameDetection {
+  const FrameDetection({required this.result, this.jpegBytes});
+
+  final DetectionResult result;
+  final Uint8List? jpegBytes;
+}
+
+/// Resolves one live-inference attempt into overlay state.
+///
+/// An unavailable result or a thrown inference failure always clears
+/// the overlay: boxes from an earlier frame must never remain visible
+/// as though they were current detections.
+Future<({bool available, int? latencyMs, List<T> objects})>
+resolveLiveDetectionState<T>(
+  Future<DetectionResult> inference,
+  T Function(Detection detection) toOverlay,
+) async {
+  try {
+    final result = await inference;
+    if (!result.available) {
+      return (available: false, latencyMs: null, objects: <T>[]);
+    }
+    return (
+      available: true,
+      latencyMs: result.latencyMs,
+      objects: result.detections.map(toOverlay).toList(),
+    );
+  } catch (_) {
+    return (available: false, latencyMs: null, objects: <T>[]);
+  }
+}
+
 const List<String> detectionLabels = ['pothole', 'garbage', 'sewage'];
 const List<String> detectionCategories = ['Pothole', 'Garbage', 'Sewage leak'];
 
@@ -384,12 +422,7 @@ class DetectionService {
     return _detect(img.bakeOrientation(decoded));
   }
 
-  /// Runs detection on a live camera frame (YUV420 on Android,
-  /// BGRA8888 on iOS). Callers throttle: one inference at a time.
-  Future<DetectionResult> detectCameraImage(
-    CameraImage frame, {
-    int sensorOrientation = 0,
-  }) async {
+  img.Image? _frameToRgb(CameraImage frame, int sensorOrientation) {
     var rgb = _cameraImageToRgb(frame);
     if (rgb != null && sensorOrientation % 360 != 0) {
       // Sensor frames arrive in sensor orientation (typically
@@ -397,12 +430,47 @@ class DetectionService {
       // align. Rear camera only — no mirroring applied.
       rgb = img.copyRotate(rgb, angle: sensorOrientation);
     }
+    return rgb;
+  }
+
+  /// Runs detection on a live camera frame (YUV420 on Android,
+  /// BGRA8888 on iOS). Callers throttle: one inference at a time.
+  Future<DetectionResult> detectCameraImage(
+    CameraImage frame, {
+    int sensorOrientation = 0,
+  }) async {
+    final rgb = _frameToRgb(frame, sensorOrientation);
     if (rgb == null) {
       return DetectionResult.unavailable(
         'Unsupported camera frame format: ${frame.format.group}',
       );
     }
     return _detect(rgb);
+  }
+
+  /// Live-frame detection for the dashcam session: same inference
+  /// as [detectCameraImage], plus JPEG evidence bytes of the frame
+  /// when (and only when) a detection cleared its threshold.
+  Future<FrameDetection> detectCameraFrame(
+    CameraImage frame, {
+    int sensorOrientation = 0,
+  }) async {
+    final rgb = _frameToRgb(frame, sensorOrientation);
+    if (rgb == null) {
+      return FrameDetection(
+        result: DetectionResult.unavailable(
+          'Unsupported camera frame format: ${frame.format.group}',
+        ),
+      );
+    }
+    final result = await _detect(rgb);
+    if (!result.available || result.detections.isEmpty) {
+      return FrameDetection(result: result);
+    }
+    return FrameDetection(
+      result: result,
+      jpegBytes: Uint8List.fromList(img.encodeJpg(rgb, quality: 85)),
+    );
   }
 
   Future<DetectionResult> _detect(img.Image source) async {
