@@ -1,6 +1,6 @@
-import 'dart:ui';
-
+import 'package:fixly/features/camera/camera_page.dart';
 import 'package:fixly/services/detection_service.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Builds a flattened [1, 7, candidates] YOLO output from rows of
@@ -18,13 +18,13 @@ List<double> channelMajor(List<List<double>> rows) {
 
 void main() {
   group('parseYoloOutput', () {
-    test('keeps boxes above 0.45 and maps classes to categories', () {
+    test('per-class thresholds: pothole/garbage 0.35, sewage 0.70', () {
       final output = channelMajor([
         [0.5, 0.5, 0.4, 0.3, 0.90, 0.05, 0.02], // pothole
         [0.2, 0.2, 0.2, 0.2, 0.10, 0.80, 0.01], // garbage
-        [0.8, 0.8, 0.3, 0.3, 0.01, 0.02, 0.70], // sewage
-        [0.1, 0.9, 0.2, 0.2, 0.45, 0.10, 0.10], // at threshold: dropped
-        [0.9, 0.1, 0.2, 0.2, 0.20, 0.30, 0.44], // below: dropped
+        [0.8, 0.8, 0.3, 0.3, 0.01, 0.02, 0.75], // sewage above 0.70
+        [0.1, 0.9, 0.2, 0.2, 0.35, 0.10, 0.10], // at pothole bar: dropped
+        [0.9, 0.1, 0.2, 0.2, 0.20, 0.30, 0.59], // sewage FP range: dropped
       ]);
       final detections = parseYoloOutput(output, shape: [1, 7, 5]);
       expect(detections, hasLength(3));
@@ -43,11 +43,19 @@ void main() {
     test('accepts transposed [1, candidates, 7] output', () {
       final rows = [
         [0.5, 0.5, 0.4, 0.4, 0.05, 0.05, 0.88],
-      ];
+      ]; // sewage clears 0.70
       final flat = rows.expand((r) => r).toList();
       final detections = parseYoloOutput(flat, shape: [1, 1, 7]);
       expect(detections, hasLength(1));
       expect(detections.single.label, 'sewage');
+    });
+
+    test('sewage below its bar falls back to passing pothole', () {
+      final output = channelMajor([
+        [0.5, 0.5, 0.4, 0.4, 0.40, 0.02, 0.59],
+      ]);
+      final detections = parseYoloOutput(output, shape: [1, 7, 1]);
+      expect(detections.single.label, 'pothole');
     });
 
     test('rejects unexpected shapes', () {
@@ -86,22 +94,70 @@ void main() {
       normalizedRect: rect,
     );
 
-    test('suppresses same-class duplicates, keeps other classes', () {
+    test('class-agnostic: one label per overlapping object', () {
       final kept = nonMaxSuppression([
         det(0, 0.90, const Rect.fromLTWH(0.2, 0.2, 0.4, 0.4)),
         det(0, 0.80, const Rect.fromLTWH(0.22, 0.22, 0.4, 0.4)),
-        det(1, 0.85, const Rect.fromLTWH(0.2, 0.2, 0.4, 0.4)),
+        det(2, 0.85, const Rect.fromLTWH(0.2, 0.2, 0.4, 0.4)),
         det(0, 0.70, const Rect.fromLTWH(0.7, 0.7, 0.2, 0.2)),
       ]);
-      expect(kept, hasLength(3));
-      expect(kept.first.confidence, 0.90);
-      expect(kept.map((d) => d.confidence), [0.90, 0.85, 0.70]);
+      expect(kept, hasLength(2));
+      expect(kept.map((d) => d.confidence), [0.90, 0.70]);
     });
 
     test('rectIou basics', () {
       const a = Rect.fromLTWH(0, 0, 0.5, 0.5);
       expect(rectIou(a, a), closeTo(1, 1e-9));
       expect(rectIou(a, const Rect.fromLTWH(0.5, 0.5, 0.5, 0.5)), 0);
+    });
+  });
+
+  group('resolveLiveDetectionState', () {
+    DetectedObject overlay(Detection detection) => DetectedObject(
+      label: detection.category,
+      confidence: detection.confidence,
+      normalizedRect: detection.normalizedRect,
+      color: Colors.lime,
+    );
+
+    test('unavailable inference clears previous overlay boxes', () async {
+      final previous = await resolveLiveDetectionState(
+        Future.value(
+          const DetectionResult(
+            detections: [
+              Detection(
+                classIndex: 0,
+                label: 'pothole',
+                category: 'Pothole',
+                confidence: 0.9,
+                normalizedRect: Rect.fromLTWH(0.2, 0.2, 0.4, 0.4),
+              ),
+            ],
+            latencyMs: 42,
+            available: true,
+          ),
+        ),
+        overlay,
+      );
+      expect(previous.objects, hasLength(1));
+
+      final unavailable = await resolveLiveDetectionState(
+        Future.value(const DetectionResult.unavailable('model missing')),
+        overlay,
+      );
+      expect(unavailable.available, isFalse);
+      expect(unavailable.latencyMs, isNull);
+      expect(unavailable.objects, isEmpty);
+    });
+
+    test('thrown inference failure clears overlay boxes', () async {
+      final failed = await resolveLiveDetectionState(
+        Future<DetectionResult>.error(StateError('inference failed')),
+        overlay,
+      );
+      expect(failed.available, isFalse);
+      expect(failed.latencyMs, isNull);
+      expect(failed.objects, isEmpty);
     });
   });
 }

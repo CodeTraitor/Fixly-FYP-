@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../core/theme.dart';
 import '../../models/capture.dart';
@@ -38,14 +39,12 @@ Future<void> openPhotoCapture(
       );
       if (image != null) {
         final file = File(image.path);
-        final service = DetectionService.shared;
         DetectionResult result;
         try {
-          result = await service.detectImageBytes(await file.readAsBytes());
+          result = await DetectionService.shared
+              .detectImageBytes(await file.readAsBytes());
         } catch (e) {
           result = DetectionResult.unavailable('$e');
-        } finally {
-          // Shared interpreter stays loaded for reuse.
         }
         capture = CapturedImage(
           file,
@@ -146,7 +145,7 @@ class PhotoCaptureScreen extends StatelessWidget {
                         SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            'Model Town, Lahore · GPS ±12 m',
+                            'Your location will be attached when available',
                             style: TextStyle(color: Colors.white),
                           ),
                         ),
@@ -227,8 +226,8 @@ class PhotoAiReviewScreen extends StatefulWidget {
 }
 
 class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
-  late String _category = _initialCategory();
-  final _localityController = TextEditingController(text: 'Model Town, Lahore');
+  late String? _category = _initialCategory();
+  final _localityController = TextEditingController();
   final _descriptionController = TextEditingController();
   bool _busy = false;
   String? _error;
@@ -237,11 +236,11 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
 
   bool get _live => widget.reportService != null && widget.profile != null;
 
-  String _initialCategory() {
+  String? _initialCategory() {
     final suggested = widget.capture?.category;
     return (suggested != null && reportCategories.contains(suggested))
         ? suggested
-        : 'Pothole';
+        : null;
   }
 
   @override
@@ -268,21 +267,30 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
   }
 
   Future<void> _send() async {
-    if (!_live) {
-      // Mock interface flow (screenshots/tests): no backend call.
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute<void>(
-          builder: (_) => PhotoSentScreen(category: _category),
-        ),
-      );
-      return;
-    }
-    final locality = _localityController.text.trim();
+    final category = _category;
+    if (category == null) return;
+    final now = DateTime.now();
+    final resolved = resolveLocality(
+      citizenLocality: _localityController.text,
+      fix: _fix,
+      fromGallery: widget.capture?.source == CaptureSource.gallery,
+      now: now,
+    );
+    final locality = resolved.locality;
     if (locality.isEmpty) {
       setState(
         () => _error =
             'Enter the locality so the department '
             'can find this issue.',
+      );
+      return;
+    }
+    if (!_live) {
+      // Mock interface flow (screenshots/tests): no backend call.
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) => PhotoSentScreen(category: category),
+        ),
       );
       return;
     }
@@ -292,6 +300,11 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
     });
     final profile = widget.profile!;
     final description = _descriptionController.text;
+    // One stable id generated before the first submit and carried
+    // into the offline queue on failure: if the write succeeds but
+    // its acknowledgement is lost, the queued replay targets the
+    // same document instead of creating a duplicate.
+    final reportId = const Uuid().v4();
 
     // Retain + hash the evidence on device before submitting, so
     // both the live report and a queued offline copy carry the hash.
@@ -303,7 +316,7 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
       try {
         evidencePath = await store.retainEvidence(
           capture.file.path,
-          'evidence-${DateTime.now().millisecondsSinceEpoch}',
+          reportId,
         );
         photoHash = await store.hashEvidence(evidencePath);
       } catch (_) {
@@ -314,24 +327,30 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
 
     try {
       final id = await widget.reportService!.createReport(
+        reportId: reportId,
         citizenId: profile.uid,
         citizenName: profile.name,
-        category: _category,
+        category: category,
         locality: locality,
         description: description,
         source: _source,
         latitude: _fix?.latitude,
         longitude: _fix?.longitude,
         gpsAccuracyM: _fix?.accuracyM,
+        gpsCapturedAt: _fix?.capturedAt,
+        gpsMocked: _fix?.isMocked ?? false,
+        localityVerified: resolved.verified,
+        localitySource: resolved.source,
+        gpsFlags: _fix?.flagsAt(now) ?? const ['no-gps'],
         photoHash: photoHash,
       );
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(
           builder: (_) => PhotoSentScreen(
-            category: _category,
+            category: category,
             reportId: id,
-            department: departmentForCategory(_category),
+            department: departmentForCategory(category),
           ),
         ),
       );
@@ -341,15 +360,21 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
       // of losing the capture to a network error.
       if (store != null) {
         await store.enqueue(
+          id: reportId,
           citizenId: profile.uid,
           citizenName: profile.name,
-          category: _category,
+          category: category,
           locality: locality,
           description: description,
           source: _source,
           latitude: _fix?.latitude,
           longitude: _fix?.longitude,
           gpsAccuracyM: _fix?.accuracyM,
+          gpsCapturedAt: _fix?.capturedAt,
+          gpsMocked: _fix?.isMocked ?? false,
+          localityVerified: resolved.verified,
+          localitySource: resolved.source,
+          gpsFlags: _fix?.flagsAt(now) ?? const ['no-gps'],
           photoHash: photoHash,
           evidencePath: evidencePath,
         );
@@ -357,8 +382,8 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
         Navigator.of(context).pushReplacement(
           MaterialPageRoute<void>(
             builder: (_) => PhotoSentScreen(
-              category: _category,
-              department: departmentForCategory(_category),
+              category: category,
+              department: departmentForCategory(category),
               queued: true,
             ),
           ),
@@ -407,48 +432,19 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
                 body: 'Pick the category that best matches this issue.',
                 icon: Icons.edit_note_outlined,
               )
-            else if (widget.capture?.category != null &&
-                widget.capture?.detectionConfidence == null)
+            else if (suggested != null)
               InfoBanner(
                 title: 'AI suggestion: $suggested',
                 body: 'Change the category if this is wrong.',
                 icon: Icons.auto_awesome_outlined,
               )
-            else if (widget.capture != null &&
-                !widget.capture!.detectionAvailable)
-              const InfoBanner(
-                title: 'AI detection unavailable',
-                body:
-                    'The on-device model could not run, so no '
-                    'suggestion was made. Pick the category manually.',
-                icon: Icons.auto_awesome_outlined,
-                warning: true,
-              )
-            else if (widget.capture?.detectionConfidence != null)
-              InfoBanner(
-                title: 'AI suggestion: $suggested',
-                body:
-                    'Confidence '
-                    '${(widget.capture!.detectionConfidence! * 100).round()}%'
-                    '${widget.capture!.detectionLatencyMs == null ? '' : ' · ${widget.capture!.detectionLatencyMs}ms on device'}'
-                    '. Change the category if this is wrong.',
-                icon: Icons.auto_awesome_outlined,
-              )
-            else if (widget.capture != null)
-              const InfoBanner(
-                title: 'AI found no issue in this photo',
-                body:
-                    'No pothole, garbage or sewage was detected above '
-                    'the confidence threshold. Pick the category '
-                    'manually if there is an issue.',
-                icon: Icons.auto_awesome_outlined,
-                warning: true,
-              )
             else
               const InfoBanner(
-                title: 'AI review',
-                body: 'Pick the category that best matches this issue.',
-                icon: Icons.auto_awesome_outlined,
+                title: 'Choose a category',
+                body:
+                    'No category was detected for this photo. '
+                    'Pick the category that best matches this issue.',
+                icon: Icons.category_outlined,
               ),
             const SizedBox(height: 20),
             Wrap(
@@ -474,8 +470,8 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
             TextField(
               controller: _localityController,
               decoration: const InputDecoration(
-                labelText: 'Locality',
-                hintText: 'e.g. Model Town, Lahore',
+                labelText: 'Locality *',
+                hintText: 'Area or neighbourhood',
                 prefixIcon: Icon(Icons.location_on_outlined),
               ),
             ),
@@ -496,7 +492,9 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
                       _fix == null
                           ? 'GPS unavailable. The locality above is what '
                                 'the department will use.'
-                          : 'GPS attached: ${_fix!.label}',
+                          : 'GPS attached: ${_fix!.label}'
+                                '${_fix!.reverseLocality == null ? '' : ' · ${_fix!.reverseLocality}'}'
+                                '${_fix!.isMocked ? ' · mock location flagged' : ''}',
                       style: const TextStyle(
                         fontSize: 13,
                         color: FixlyColors.sub,
@@ -555,7 +553,7 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
               label: _busy ? 'Sending…' : 'Send report',
               icon: Icons.send_outlined,
               loading: _busy,
-              onPressed: _busy ? null : _send,
+              onPressed: (_busy || _category == null) ? null : _send,
             ),
           ],
         ),
