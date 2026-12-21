@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:camera/camera.dart';
@@ -8,6 +7,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../../core/theme.dart';
 import '../../models/capture.dart';
+import '../../services/detection_service.dart';
 import '../../services/report_service.dart';
 import '../../widgets/fixly_widgets.dart';
 
@@ -45,8 +45,7 @@ Future<CameraController> _openRearCamera() async {
 /// Falls back to the road placeholder (with the reason underneath)
 /// when the camera cannot start, so the dashcam interface states
 /// still render on devices/emulators without a usable camera.
-/// Detection overlays are drawn by the caller; detection itself is
-/// still mock until the on-device model is wired.
+/// Detection overlays are drawn by the caller.
 class LiveCameraPreview extends StatefulWidget {
   const LiveCameraPreview({super.key, this.height = 340});
 
@@ -347,12 +346,13 @@ class ObjectDetectionPainter extends CustomPainter {
 }
 
 /// Real camera capture page (team repo): photo mode, gallery pick,
-/// and dashcam video mode with mock detection overlay.
+/// and dashcam video mode.
 ///
-/// A captured/picked image is handed to [onCaptured]; the photo
-/// report flow then shows the AI review screen. Detection boxes are
-/// simulated until the on-device model is wired; the suggested
-/// category is only passed on when it is a real report category.
+/// On-device YOLO detection (merged pothole/garbage/sewage model)
+/// runs throttled on the live preview and once on each captured or
+/// picked photo. When the model asset is unavailable no boxes are
+/// shown and the review screen falls back to manual category
+/// selection — detections are never simulated.
 class CameraPage extends StatefulWidget {
   const CameraPage({
     super.key,
@@ -375,7 +375,12 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   late bool _isDashcamMode;
   String? _error;
   List<DetectedObject> _detectedObjects = [];
-  Timer? _detectionTimer;
+  final DetectionService _detection = DetectionService.shared;
+  bool _detecting = false;
+  bool _streaming = false;
+  bool _detectionAvailable = false;
+  int? _lastLatencyMs;
+  DateTime _lastInference = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
   void initState() {
@@ -406,7 +411,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         _error = null;
       });
 
-      _startDetectionSimulation();
+      await _startLiveDetection(camera);
 
       if (_isDashcamMode) {
         await _startRecording();
@@ -420,52 +425,86 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     }
   }
 
-  /// Mock detection until the YOLO model is wired on device. Labels
-  /// stay within the real report categories so the review screen can
-  /// preselect the suggestion.
-  void _startDetectionSimulation() {
-    _detectionTimer?.cancel();
-    _detectionTimer = Timer.periodic(const Duration(milliseconds: 1400), (
-      timer,
-    ) {
-      if (!mounted) return;
-      if (!_isDashcamMode && !_isRecording) {
-        if (_detectedObjects.isNotEmpty) {
-          setState(() => _detectedObjects = []);
-        }
-        return;
-      }
+  static const _classColors = [
+    FixlyColors.lime, // pothole
+    Colors.amberAccent, // garbage
+    Colors.lightBlueAccent, // sewage
+  ];
 
-      final step = timer.tick % 3;
-      setState(() {
-        _detectedObjects = switch (step) {
-          0 => const [
-            DetectedObject(
-              label: 'Pothole',
-              confidence: 0.94,
-              normalizedRect: Rect.fromLTWH(0.24, 0.44, 0.48, 0.28),
-              color: FixlyColors.lime,
-            ),
-          ],
-          1 => const [
-            DetectedObject(
-              label: 'Pothole',
-              confidence: 0.96,
-              normalizedRect: Rect.fromLTWH(0.26, 0.40, 0.46, 0.30),
-              color: FixlyColors.lime,
-            ),
-          ],
-          _ => const [
-            DetectedObject(
-              label: 'Pothole',
-              confidence: 0.88,
-              normalizedRect: Rect.fromLTWH(0.20, 0.35, 0.50, 0.25),
-              color: Colors.amberAccent,
-            ),
-          ],
-        };
+  DetectedObject _toOverlay(Detection d) => DetectedObject(
+    label: d.category,
+    confidence: d.confidence,
+    normalizedRect: d.normalizedRect,
+    color: _classColors[d.classIndex],
+  );
+
+  /// Throttled live inference on preview frames (at most one run
+  /// per 1.5 s, single-flight). The camera plugin cannot stream
+  /// frames and record video at the same time on Android, so live
+  /// detection pauses while dashcam recording; the last real
+  /// detections stay on screen and photo capture always runs a
+  /// fresh inference on the captured image.
+  Future<void> _startLiveDetection(CameraController camera) async {
+    if (_streaming || camera.value.isRecordingVideo) return;
+    try {
+      await camera.startImageStream((frame) async {
+        final now = DateTime.now();
+        if (_detecting ||
+            now.difference(_lastInference) <
+                const Duration(milliseconds: 1500)) {
+          return;
+        }
+        _detecting = true;
+        _lastInference = now;
+        try {
+          final result = await _detection.detectCameraImage(
+            frame,
+            sensorOrientation: camera.description.sensorOrientation,
+          );
+          if (!mounted) return;
+          setState(() {
+            _detectionAvailable = result.available;
+            _lastLatencyMs = result.available ? result.latencyMs : null;
+            if (result.available) {
+              _detectedObjects = result.detections.map(_toOverlay).toList();
+            }
+          });
+        } finally {
+          _detecting = false;
+        }
       });
-    });
+      _streaming = true;
+    } catch (_) {
+      // Preview still works without the frame stream; photo
+      // capture inference is unaffected.
+      _streaming = false;
+    }
+  }
+
+  Future<void> _stopLiveDetection() async {
+    final camera = _controller;
+    if (!_streaming || camera == null) return;
+    _streaming = false;
+    try {
+      await camera.stopImageStream();
+    } catch (_) {}
+  }
+
+  Future<CapturedImage> _withDetection(File file, CaptureSource source) async {
+    DetectionResult result;
+    try {
+      result = await _detection.detectImageBytes(await file.readAsBytes());
+    } catch (e) {
+      result = DetectionResult.unavailable('$e');
+    }
+    return CapturedImage(
+      file,
+      source,
+      category: result.best?.category,
+      detections: result.detections,
+      detectionLatencyMs: result.available ? result.latencyMs : null,
+      detectionAvailable: result.available,
+    );
   }
 
   String? get _suggestedCategory {
@@ -481,6 +520,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         camera.value.isRecordingVideo) {
       return;
     }
+    await _stopLiveDetection();
     try {
       await camera.startVideoRecording();
       if (mounted) setState(() => _isRecording = true);
@@ -506,6 +546,8 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
           File(file.path),
           CaptureSource.dashcam,
           category: _suggestedCategory,
+          detectionLatencyMs: _lastLatencyMs,
+          detectionAvailable: _detectionAvailable,
         ),
       );
     } catch (e) {
@@ -549,15 +591,14 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     if (_taking || camera == null || !camera.value.isInitialized) return;
     setState(() => _taking = true);
     try {
+      await _stopLiveDetection();
       final photo = await camera.takePicture();
-      if (!mounted) return;
-      widget.onCaptured(
-        CapturedImage(
-          File(photo.path),
-          _isDashcamMode ? CaptureSource.dashcam : CaptureSource.camera,
-          category: _suggestedCategory,
-        ),
+      final capture = await _withDetection(
+        File(photo.path),
+        _isDashcamMode ? CaptureSource.dashcam : CaptureSource.camera,
       );
+      if (!mounted) return;
+      widget.onCaptured(capture);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(
@@ -576,10 +617,12 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         imageQuality: 82,
         maxWidth: 1800,
       );
-      if (image != null && mounted) {
-        widget.onCaptured(
-          CapturedImage(File(image.path), CaptureSource.gallery),
+      if (image != null) {
+        final capture = await _withDetection(
+          File(image.path),
+          CaptureSource.gallery,
         );
+        if (mounted) widget.onCaptured(capture);
       }
     } catch (e) {
       if (mounted) {
@@ -592,7 +635,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    _detectionTimer?.cancel();
+    _detection.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _controller?.dispose();
     super.dispose();
@@ -717,7 +760,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                   child: CustomPaint(painter: TargetReticlePainter()),
                 ),
 
-                // Mock detection bounding-box overlay (dashcam mode)
+                // Real on-device detection bounding-box overlay
                 if (_detectedObjects.isNotEmpty)
                   Positioned.fill(
                     child: CustomPaint(
@@ -796,6 +839,18 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                Text(
+                  _detectionAvailable
+                      ? 'AI detection on'
+                            '${_lastLatencyMs == null ? '' : ' · ${_lastLatencyMs}ms'}'
+                      : 'AI model unavailable — category can be '
+                            'selected manually',
+                  style: const TextStyle(
+                    color: Color(0xFF9FB8A8),
+                    fontSize: 12,
+                  ),
+                ),
+                const SizedBox(height: 6),
                 const Text(
                   'Center the issue in the frame',
                   style: TextStyle(

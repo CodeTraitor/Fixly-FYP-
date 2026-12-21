@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import '../../core/theme.dart';
 import '../../models/capture.dart';
 import '../../services/auth_service.dart';
+import '../../services/detection_service.dart';
 import '../../services/local_store.dart';
 import '../../services/location_service.dart';
 import '../../services/report_service.dart';
@@ -36,7 +37,24 @@ Future<void> openPhotoCapture(
         maxWidth: 1800,
       );
       if (image != null) {
-        capture = CapturedImage(File(image.path), CaptureSource.gallery);
+        final file = File(image.path);
+        final service = DetectionService.shared;
+        DetectionResult result;
+        try {
+          result = await service.detectImageBytes(await file.readAsBytes());
+        } catch (e) {
+          result = DetectionResult.unavailable('$e');
+        } finally {
+          // Shared interpreter stays loaded for reuse.
+        }
+        capture = CapturedImage(
+          file,
+          CaptureSource.gallery,
+          category: result.best?.category,
+          detections: result.detections,
+          detectionLatencyMs: result.available ? result.latencyMs : null,
+          detectionAvailable: result.available,
+        );
       }
     } catch (e) {
       if (context.mounted) {
@@ -389,10 +407,47 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
                 body: 'Pick the category that best matches this issue.',
                 icon: Icons.edit_note_outlined,
               )
-            else
+            else if (widget.capture?.category != null &&
+                widget.capture?.detectionConfidence == null)
               InfoBanner(
                 title: 'AI suggestion: $suggested',
-                body: 'Confidence 87%. Change the category if this is wrong.',
+                body: 'Change the category if this is wrong.',
+                icon: Icons.auto_awesome_outlined,
+              )
+            else if (widget.capture != null &&
+                !widget.capture!.detectionAvailable)
+              const InfoBanner(
+                title: 'AI detection unavailable',
+                body:
+                    'The on-device model could not run, so no '
+                    'suggestion was made. Pick the category manually.',
+                icon: Icons.auto_awesome_outlined,
+                warning: true,
+              )
+            else if (widget.capture?.detectionConfidence != null)
+              InfoBanner(
+                title: 'AI suggestion: $suggested',
+                body:
+                    'Confidence '
+                    '${(widget.capture!.detectionConfidence! * 100).round()}%'
+                    '${widget.capture!.detectionLatencyMs == null ? '' : ' · ${widget.capture!.detectionLatencyMs}ms on device'}'
+                    '. Change the category if this is wrong.',
+                icon: Icons.auto_awesome_outlined,
+              )
+            else if (widget.capture != null)
+              const InfoBanner(
+                title: 'AI found no issue in this photo',
+                body:
+                    'No pothole, garbage or sewage was detected above '
+                    'the confidence threshold. Pick the category '
+                    'manually if there is an issue.',
+                icon: Icons.auto_awesome_outlined,
+                warning: true,
+              )
+            else
+              const InfoBanner(
+                title: 'AI review',
+                body: 'Pick the category that best matches this issue.',
                 icon: Icons.auto_awesome_outlined,
               ),
             const SizedBox(height: 20),

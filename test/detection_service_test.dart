@@ -1,0 +1,107 @@
+import 'dart:ui';
+
+import 'package:fixly/services/detection_service.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+/// Builds a flattened [1, 7, candidates] YOLO output from rows of
+/// [cx, cy, w, h, pothole, garbage, sewage].
+List<double> channelMajor(List<List<double>> rows) {
+  final candidates = rows.length;
+  final out = List<double>.filled(7 * candidates, 0);
+  for (var i = 0; i < candidates; i++) {
+    for (var c = 0; c < 7; c++) {
+      out[c * candidates + i] = rows[i][c];
+    }
+  }
+  return out;
+}
+
+void main() {
+  group('parseYoloOutput', () {
+    test('keeps boxes above 0.45 and maps classes to categories', () {
+      final output = channelMajor([
+        [0.5, 0.5, 0.4, 0.3, 0.90, 0.05, 0.02], // pothole
+        [0.2, 0.2, 0.2, 0.2, 0.10, 0.80, 0.01], // garbage
+        [0.8, 0.8, 0.3, 0.3, 0.01, 0.02, 0.70], // sewage
+        [0.1, 0.9, 0.2, 0.2, 0.45, 0.10, 0.10], // at threshold: dropped
+        [0.9, 0.1, 0.2, 0.2, 0.20, 0.30, 0.44], // below: dropped
+      ]);
+      final detections = parseYoloOutput(output, shape: [1, 7, 5]);
+      expect(detections, hasLength(3));
+      expect(detections.map((d) => d.category), [
+        'Pothole',
+        'Garbage',
+        'Sewage leak',
+      ]);
+      expect(detections.first.confidence, closeTo(0.90, 1e-9));
+      expect(detections.first.normalizedRect.left, closeTo(0.3, 1e-9));
+      expect(detections.first.normalizedRect.top, closeTo(0.35, 1e-9));
+      expect(detections.first.normalizedRect.right, closeTo(0.7, 1e-9));
+      expect(detections.first.normalizedRect.bottom, closeTo(0.65, 1e-9));
+    });
+
+    test('accepts transposed [1, candidates, 7] output', () {
+      final rows = [
+        [0.5, 0.5, 0.4, 0.4, 0.05, 0.05, 0.88],
+      ];
+      final flat = rows.expand((r) => r).toList();
+      final detections = parseYoloOutput(flat, shape: [1, 1, 7]);
+      expect(detections, hasLength(1));
+      expect(detections.single.label, 'sewage');
+    });
+
+    test('rejects unexpected shapes', () {
+      expect(
+        () => parseYoloOutput([0, 0, 0], shape: [1, 3, 1]),
+        throwsArgumentError,
+      );
+    });
+
+    test('letterbox maps boxes back to source coordinates', () {
+      // 1280x720 source into 640: scale 0.5, padY 140.
+      final letterbox = Letterbox.fit(1280, 720, 640);
+      final output = channelMajor([
+        // Centered box in letterboxed space.
+        [0.5, 0.5, 0.5, 0.28125, 0.9, 0.0, 0.0],
+      ]);
+      final detections = parseYoloOutput(
+        output,
+        shape: [1, 7, 1],
+        letterbox: letterbox,
+      );
+      final rect = detections.single.normalizedRect;
+      expect(rect.left, closeTo(0.25, 1e-6));
+      expect(rect.right, closeTo(0.75, 1e-6));
+      expect(rect.top, closeTo(0.25, 1e-6));
+      expect(rect.bottom, closeTo(0.75, 1e-6));
+    });
+  });
+
+  group('nonMaxSuppression', () {
+    Detection det(int cls, double conf, Rect rect) => Detection(
+      classIndex: cls,
+      label: detectionLabels[cls],
+      category: detectionCategories[cls],
+      confidence: conf,
+      normalizedRect: rect,
+    );
+
+    test('suppresses same-class duplicates, keeps other classes', () {
+      final kept = nonMaxSuppression([
+        det(0, 0.90, const Rect.fromLTWH(0.2, 0.2, 0.4, 0.4)),
+        det(0, 0.80, const Rect.fromLTWH(0.22, 0.22, 0.4, 0.4)),
+        det(1, 0.85, const Rect.fromLTWH(0.2, 0.2, 0.4, 0.4)),
+        det(0, 0.70, const Rect.fromLTWH(0.7, 0.7, 0.2, 0.2)),
+      ]);
+      expect(kept, hasLength(3));
+      expect(kept.first.confidence, 0.90);
+      expect(kept.map((d) => d.confidence), [0.90, 0.85, 0.70]);
+    });
+
+    test('rectIou basics', () {
+      const a = Rect.fromLTWH(0, 0, 0.5, 0.5);
+      expect(rectIou(a, a), closeTo(1, 1e-9));
+      expect(rectIou(a, const Rect.fromLTWH(0.5, 0.5, 0.5, 0.5)), 0);
+    });
+  });
+}
