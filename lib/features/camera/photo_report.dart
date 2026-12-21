@@ -18,8 +18,9 @@ import 'camera_page.dart';
 /// Opens the real capture path and continues to the AI review
 /// screen with the captured/picked photo.
 ///
-/// Camera: pushes the team [CameraPage]; gallery: the system photo
-/// picker (no camera permission needed). Cancelling either returns
+/// Camera: pushes [CameraPage] (live detection overlay + still
+/// detection); gallery: the system photo picker (no camera
+/// permission needed), then on-device detection on the picked photo. Cancelling either returns
 /// to the caller without navigating.
 Future<void> openPhotoCapture(
   BuildContext context, {
@@ -38,11 +39,15 @@ Future<void> openPhotoCapture(
         maxWidth: 1800,
       );
       if (image != null) {
+        // Real on-device detection on the picked photo; when the
+        // model is unavailable the review screen says so and the
+        // citizen picks the category manually.
         final file = File(image.path);
         DetectionResult result;
         try {
-          result = await DetectionService.shared
-              .detectImageBytes(await file.readAsBytes());
+          result = await DetectionService.shared.detectImageBytes(
+            await file.readAsBytes(),
+          );
         } catch (e) {
           result = DetectionResult.unavailable('$e');
         }
@@ -332,10 +337,7 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
     final store = widget.localStore;
     if (capture != null && store != null) {
       try {
-        evidencePath = await store.retainEvidence(
-          capture.file.path,
-          reportId,
-        );
+        evidencePath = await store.retainEvidence(capture.file.path, reportId);
         photoHash = await store.hashEvidence(evidencePath);
       } catch (_) {
         // Evidence retention is best effort; the report still goes.
@@ -373,10 +375,12 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
         ),
       );
     } on ReportException catch (e) {
-      // Offline queue: keep the report on device and tell the
-      // citizen it will send when the connection returns, instead
-      // of losing the capture to a network error.
-      if (store != null) {
+      // Offline queue ONLY for a reachability failure. A permission /
+      // rules / validation failure while online must be shown as
+      // itself: queueing it used to tell an online citizen "No
+      // connection right now... when you reconnect", and the queued
+      // copy then failed identically on every flush.
+      if (e.queueableOffline && store != null) {
         await store.enqueue(
           id: reportId,
           citizenId: profile.uid,
@@ -453,8 +457,29 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
             else if (suggested != null)
               InfoBanner(
                 title: 'AI suggestion: $suggested',
-                body: 'Change the category if this is wrong.',
+                body:
+                    '${widget.capture?.detectionConfidence == null ? '' : 'Detected on this device at ${(widget.capture!.detectionConfidence! * 100).round()}% confidence${widget.capture!.detectionLatencyMs == null ? '' : ' in ${widget.capture!.detectionLatencyMs}ms'}. '}'
+                    'Change the category if this is wrong.',
                 icon: Icons.auto_awesome_outlined,
+              )
+            else if (widget.capture != null &&
+                !widget.capture!.detectionAvailable)
+              const InfoBanner(
+                title: 'AI detection unavailable',
+                body:
+                    'The on-device model could not run, so no '
+                    'suggestion was made. Pick the category manually.',
+                icon: Icons.warning_amber_outlined,
+                warning: true,
+              )
+            else if (widget.capture != null)
+              const InfoBanner(
+                title: 'No issue detected',
+                body:
+                    'The on-device model found nothing above its '
+                    'confidence threshold in this photo. Pick the '
+                    'category manually if there is an issue.',
+                icon: Icons.search_off_outlined,
               )
             else
               const InfoBanner(
@@ -633,10 +658,11 @@ class PhotoSentScreen extends StatelessWidget {
               SectionHeader(
                 title: queued ? 'Report queued' : 'Report sent',
                 subtitle: queued
-                    ? 'No connection right now. Your $category report is '
-                          'saved on this device and will be sent to '
+                    ? 'Fixly could not be reached just now. Your '
+                          '$category report is saved on this device and '
+                          'will be sent to '
                           '${department ?? 'the responsible department'} '
-                          'automatically when you reconnect.'
+                          'automatically when the connection returns.'
                     : reportId == null
                     ? 'Your $category report was assigned to the '
                           'responsible department. Follow its progress in '

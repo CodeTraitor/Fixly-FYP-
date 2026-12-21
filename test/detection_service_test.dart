@@ -1,6 +1,5 @@
-import 'package:fixly/features/camera/camera_page.dart';
 import 'package:fixly/services/detection_service.dart';
-import 'package:flutter/material.dart';
+import 'dart:ui' show Rect;
 import 'package:flutter_test/flutter_test.dart';
 
 /// Builds a flattened [1, 7, candidates] YOLO output from rows of
@@ -113,12 +112,7 @@ void main() {
   });
 
   group('resolveLiveDetectionState', () {
-    DetectedObject overlay(Detection detection) => DetectedObject(
-      label: detection.category,
-      confidence: detection.confidence,
-      normalizedRect: detection.normalizedRect,
-      color: Colors.lime,
-    );
+    String overlay(Detection detection) => detection.category;
 
     test('unavailable inference clears previous overlay boxes', () async {
       final previous = await resolveLiveDetectionState(

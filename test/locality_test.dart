@@ -37,6 +37,35 @@ void main() {
     expect(r.verified, isFalse);
     expect(r.locality, 'Johar Town');
   });
+  test('empty textbox falls back to reverse locality, unverified', () {
+    // Poor-accuracy fix: not verified, but its reverse locality must
+    // still be used instead of resolving to '' and blocking submit.
+    final r = resolveLocality(
+      citizenLocality: '  ',
+      fix: fix(acc: 500),
+      fromGallery: false,
+      now: now,
+    );
+    expect(r.locality, 'Model Town, Lahore');
+    expect(r.verified, isFalse);
+    expect(r.source, 'citizen-text');
+    final g = resolveLocality(
+      citizenLocality: '',
+      fix: fix(),
+      fromGallery: true,
+      now: now,
+    );
+    expect(g.locality, 'Model Town, Lahore');
+    expect(g.verified, isFalse);
+    expect(g.source, 'gallery-manual');
+    final none = resolveLocality(
+      citizenLocality: '',
+      fix: null,
+      fromGallery: false,
+      now: now,
+    );
+    expect(none.locality, '');
+  });
   test('gallery never verifies from submission GPS', () {
     final r = resolveLocality(
       citizenLocality: 'Johar Town',
@@ -47,5 +76,82 @@ void main() {
     expect(r.verified, isFalse);
     expect(r.source, 'gallery-manual');
     expect(r.locality, 'Johar Town');
+  });
+
+  group('localityFromPlacemarkFields blank-string fallbacks', () {
+    test('value fields win, trimmed and de-duplicated', () {
+      expect(
+        localityFromPlacemarkFields(
+          subLocality: ' Model Town ',
+          locality: 'Lahore',
+          thoroughfare: 'Ignored Road',
+          subAdministrativeArea: 'Ignored District',
+          administrativeArea: 'Punjab',
+        ),
+        'Model Town, Lahore',
+      );
+      expect(
+        localityFromPlacemarkFields(subLocality: 'Lahore', locality: 'Lahore'),
+        'Lahore',
+      );
+    });
+    test('empty-string locality does not suppress wider fallbacks', () {
+      expect(
+        localityFromPlacemarkFields(
+          subLocality: '',
+          locality: '',
+          thoroughfare: 'Main Boulevard',
+          subAdministrativeArea: 'Lahore District',
+          administrativeArea: 'Punjab',
+        ),
+        'Main Boulevard, Lahore District, Punjab',
+      );
+    });
+    test('whitespace fields count as missing', () {
+      expect(
+        localityFromPlacemarkFields(
+          subLocality: '  ',
+          locality: '\t',
+          thoroughfare: ' ',
+          subAdministrativeArea: 'Lahore District',
+          administrativeArea: null,
+        ),
+        'Lahore District',
+      );
+      expect(
+        localityFromPlacemarkFields(
+          subLocality: null,
+          locality: ' ',
+          subAdministrativeArea: '',
+          administrativeArea: 'Punjab',
+        ),
+        'Punjab',
+      );
+    });
+    test('blank subLocality keeps a real locality, no wider fields', () {
+      expect(
+        localityFromPlacemarkFields(
+          subLocality: '',
+          locality: 'Lahore',
+          thoroughfare: 'Ignored Road',
+          subAdministrativeArea: 'Ignored District',
+          administrativeArea: 'Punjab',
+        ),
+        'Lahore',
+      );
+    });
+    test('all null/blank fields resolve to null', () {
+      expect(localityFromPlacemarkFields(), isNull);
+      expect(
+        localityFromPlacemarkFields(
+          subLocality: '',
+          locality: ' ',
+          thoroughfare: null,
+          subAdministrativeArea: '',
+          administrativeArea: '  ',
+        ),
+        isNull,
+      );
+    });
   });
 }
