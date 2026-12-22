@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import type { Navigate } from '../data';
 import type { UserProfile } from '../firebase';
 import {
-  REPORT_STATUSES, assignReport, formatReceived, formatSeverity, formatSource,
+  REPORT_STATUSES, assignReport, formatReceived, formatSource,
   friendlyReportError, needsAssignment, rejectReport, shortReportId,
   statusLabel, useDepartmentEmployees, useDepartmentReports, useReport,
   verifyReport,
@@ -43,7 +43,6 @@ function reportColumns() {
     { header: 'Locality', render: (r: LiveReport) => r.locality || '—' },
     { header: 'Source', render: (r: LiveReport) => formatSource(r.source) },
     { header: 'Received', render: (r: LiveReport) => formatReceived(r.createdAt) },
-    { header: 'Severity', render: (r: LiveReport) => formatSeverity(r.severity) },
     { header: 'Status', render: (r: LiveReport) => <StatusPill status={statusLabel(r.status)} /> },
   ];
 }
@@ -107,8 +106,10 @@ function Evidence({ report, repaired = false }: { report: LiveReport; repaired?:
     <EvidencePhoto
       repaired={repaired}
       label={repaired
-        ? 'No repair photo attached yet'
-        : `No photo attached yet · ${formatSource(report.source)} report`}
+        ? 'No repair photo uploaded yet — photo storage is not connected'
+        : report.photoHash
+          ? `Photo hash recorded · image not uploaded yet · ${formatSource(report.source)} report`
+          : `No photo attached yet · ${formatSource(report.source)} report`}
     />
   );
 }
@@ -131,16 +132,12 @@ function HistoryTable({ report }: { report: LiveReport }) {
 
 /** Open (not verified) reports grouped by locality, largest group first. */
 function hotspots(reports: LiveReport[]) {
-  const groups = new Map<string, { locality: string; count: number; highest: number | null }>();
+  const groups = new Map<string, { locality: string; count: number }>();
   for (const report of reports) {
     if (report.status === 'verified') continue;
     const locality = report.locality || 'Unknown locality';
-    const group = groups.get(locality) ?? { locality, count: 0, highest: null };
+    const group = groups.get(locality) ?? { locality, count: 0 };
     group.count += 1;
-    if (typeof report.severity === 'number') {
-      group.highest = group.highest === null
-        ? report.severity : Math.max(group.highest, report.severity);
-    }
     groups.set(locality, group);
   }
   return [...groups.values()].sort((a, b) => b.count - a.count);
@@ -226,7 +223,7 @@ export function DepartmentOverview({ navigate, profile }: PageProps) {
             : <p className="muted">{error ? 'Live reports unavailable.' : 'Loading live reports…'}</p>}
         </Panel>
         <Panel title="Maintenance hotspots" subtitle="Nearby issues grouped for field planning">
-          <MapPanel />
+          <MapPanel reports={list} />
           <p className="highlight-note">
             {reports && groups.length > 0
               ? `Largest active group · ${groups[0].locality} (${groups[0].count} open)`
@@ -328,7 +325,11 @@ export function ReportDetails({ navigate, profile, id }: PageProps & { id?: stri
         <Panel title="Report facts">
           <Facts rows={[
             ['Status', <StatusPill status={statusLabel(report.status)} />],
-            ['Severity', formatSeverity(report.severity)],
+            ['Photo', report.photoUrl
+              ? 'Attached'
+              : report.photoHash
+                ? 'Hash recorded · image not uploaded yet'
+                : 'No photo attached'],
             ['Department', report.department || '—'],
             ['Locality', report.locality || '—'],
             ['Source', formatSource(report.source)],
@@ -465,7 +466,16 @@ export function Assignment({ navigate, profile, id }: PageProps & { id?: string 
             {visibleEmployees.length > 0 && (
               <DataTable
                 columns={[
-                  { header: 'Employee', render: (e) => <strong>{e.name || '—'}</strong> },
+                  {
+                    header: 'Employee',
+                    render: (e) => (
+                      <>
+                        <strong>{e.name || '—'}</strong>
+                        {!e.name && <small> · no profile name — cannot assign</small>}
+                        {e.status !== 'active' && <small> · account not active — cannot assign</small>}
+                      </>
+                    ),
+                  },
                   { header: 'Email', render: (e) => e.email || '—' },
                   { header: 'Active tasks', render: (e) => employeeLoad(reports, e.uid).active },
                   { header: 'Completed', render: (e) => employeeLoad(reports, e.uid).completed },
@@ -473,7 +483,7 @@ export function Assignment({ navigate, profile, id }: PageProps & { id?: string 
                     header: 'Assign',
                     render: (e) => (
                       <button type="button" className="btn-ghost"
-                        disabled={assigningUid !== null}
+                        disabled={assigningUid !== null || !e.name || e.status !== 'active'}
                         onClick={() => void assign(e)}>
                         {assigningUid === e.uid ? 'Assigning…' : 'Assign'}
                       </button>
@@ -506,11 +516,11 @@ export function MaintenanceMap({ navigate, profile }: PageProps) {
       <PageHeader title="Maintenance map"
         subtitle={`Active issue groups across ${department} localities.`}
         action={<PrimaryButton onClick={() => go(navigate, 'reports')}>→ Open reports</PrimaryButton>} />
-      <Panel title="Lahore — active groups"
+      <Panel title="Active groups by locality"
         subtitle={reports && groups.length > 0
           ? `Largest active group · ${groups[0].locality} (${groups[0].count} open reports)`
           : 'Open reports grouped by locality'}>
-        <MapPanel tall />
+        <MapPanel tall reports={reports ?? []} />
       </Panel>
       <Panel title="Hotspots">
         <LiveState error={error} loading={!reports && !error}
@@ -522,7 +532,6 @@ export function MaintenanceMap({ navigate, profile }: PageProps) {
             columns={[
               { header: 'Locality', render: (g) => <strong>{g.locality}</strong> },
               { header: 'Open reports', render: (g) => g.count },
-              { header: 'Highest severity', render: (g) => formatSeverity(g.highest) },
             ]}
             rows={groups} />
         )}
@@ -671,7 +680,7 @@ export function VerifyRepair({ navigate, profile, id }: PageProps & { id?: strin
       <Panel title="Decision">
         <Facts rows={[
           ['Status', <StatusPill status={statusLabel(report.status)} />],
-          ['Severity', formatSeverity(report.severity)],
+          ['Repair photo', 'Not uploaded yet — photo storage is not connected'],
           ['Locality', report.locality || '—'],
           ['Assigned to', report.assignedEmployeeName || 'Not yet assigned'],
           ['Received', formatReceived(report.createdAt)],
