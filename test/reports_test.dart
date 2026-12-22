@@ -218,10 +218,42 @@ void main() {
       active: active,
     );
 
-    test('normalizeLocality ignores city suffix, case and spacing', () {
-      expect(normalizeLocality('  Model   Town , Lahore'), 'model town');
+    test('normalizeLocality is Firestore-exact, preserving spacing', () {
+      expect(normalizeLocality('  Model   Town , Lahore'), 'model   town');
       expect(normalizeLocality('Johar Town'), 'johar town');
       expect(normalizeLocality(''), '');
+      expect(normalizeLocality(', Sahiwal'), '');
+    });
+
+    test('leading-empty locality explicit-rejects, never promotes', () {
+      // Area segment missing: canonical form is empty, not the
+      // second segment promoted to the routing area.
+      expect(canonicalLocality(', Sahiwal'), '');
+      expect(canonicalLocality('  , Model Town, Lahore'), '');
+      expect(canonicalLocality(',, Sahiwal'), '');
+      // Later empty segments still drop; area-first form intact.
+      expect(canonicalLocality('Model Town,, Lahore'), 'Model Town, Lahore');
+      // Even a Sahiwal rule must not match a leading-empty report.
+      expect(
+        selectRoutingRule(
+          [rule(locality: 'Sahiwal')],
+          locality: ', Sahiwal',
+          category: 'Pothole',
+        ),
+        isNull,
+      );
+      // Stored document locality is empty, so rules/create reject
+      // it instead of routing by the promoted segment.
+      final doc = buildReportDocument(
+        citizenId: 'citizen-1',
+        citizenName: 'Mahad Akbar',
+        category: 'Pothole',
+        locality: ', Sahiwal',
+        description: '',
+        source: 'photo',
+        now: DateTime(2026, 12, 22),
+      );
+      expect(doc['locality'], '');
     });
 
     test('matching active rule wins over category routing', () {
@@ -572,7 +604,26 @@ void main() {
     );
     await tester.tap(find.text('Send report'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Enter the locality'), findsOneWidget);
+    expect(find.textContaining('Enter the area first'), findsOneWidget);
+    expect(fake.reports, isEmpty);
+  });
+
+  testWidgets('leading-empty locality blocks sending', (tester) async {
+    final fake = FakeReportService();
+    await tester.pumpWidget(
+      wrap(PhotoAiReviewScreen(reportService: fake, profile: citizen)),
+    );
+    await tester.tap(find.text('Garbage'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, ', Sahiwal');
+    await tester.scrollUntilVisible(
+      find.text('Send report'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(find.text('Send report'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Enter the area first'), findsOneWidget);
     expect(fake.reports, isEmpty);
   });
 
@@ -816,14 +867,13 @@ void main() {
       wrap(EmployeeTasksScreen(reportService: fake, profile: employee)),
     );
     await tester.pumpAndSettle();
-    expect(find.text('No tasks here yet.'), findsOneWidget);
+    expect(find.text('No assigned tasks yet.'), findsOneWidget);
   });
 
   // T-25 Q1=A area-first: replaces the obsolete street-first test.
   // Matching is first-comma-segment ONLY, exactly like
   // firestore.rules validRouting.
-  test('area-first exact address matches area rule, street-first does not',
-      () {
+  test('area-first exact address matches area rule, street-first does not', () {
     const rules = [
       RoutingRule(
         id: 'r1',
@@ -855,8 +905,7 @@ void main() {
     );
   });
 
-  test('conflicting priority: area rule wins, street rule never hijacks',
-      () {
+  test('conflicting priority: area rule wins, street rule never hijacks', () {
     const rules = [
       RoutingRule(
         id: 'street-high',
@@ -891,8 +940,7 @@ void main() {
     expect(selected?.id, 'area-high');
   });
 
-  test('manual suffix after area still matches, blank locality does not',
-      () {
+  test('manual suffix after area still matches, blank locality does not', () {
     const rules = [
       RoutingRule(
         id: 'r1',
@@ -921,24 +969,62 @@ void main() {
     );
   });
 
-  test('double whitespace canonicalizes in stored locality and key', () {
-    expect(normalizeLocality('  Model   Town , Lahore'), 'model town');
-    final doc = buildReportDocument(
-      citizenId: 'citizen-1',
-      citizenName: 'Mahad Akbar',
-      category: 'Pothole',
-      locality: '  Model   Town ,  12  Main   Boulevard , Lahore ',
-      description: '',
-      source: 'photo',
-      now: DateTime(2026, 12, 22),
-    );
-    // Stored first segment is single-spaced, so the rules
-    // trim+lower comparison equals normalizeLocality.
-    expect(doc['locality'], 'Model Town, 12 Main Boulevard, Lahore');
-  });
+  test(
+    'double whitespace canonicalizes stored locality, legacy rule falls back',
+    () {
+      expect(normalizeLocality('  Model   Town , Lahore'), 'model   town');
+      const canonicalRule = RoutingRule(
+        id: 'canonical',
+        locality: 'Model Town',
+        category: 'Pothole',
+        department: 'Sanitation',
+        priority: 'High',
+        active: true,
+      );
+      const legacyRule = RoutingRule(
+        id: 'legacy',
+        locality: 'Model  Town',
+        category: 'Pothole',
+        department: 'Sanitation',
+        priority: 'High',
+        active: true,
+      );
+      // Citizen double-space input canonicalizes before selection.
+      expect(
+        selectRoutingRule(
+          const [canonicalRule],
+          locality: '  Model   Town , Lahore',
+          category: 'Pothole',
+        )?.id,
+        'canonical',
+      );
+      // A legacy double-space stored rule must not be selected:
+      // Firestore would deny that routed CREATE, so category
+      // fallback (null here) is the safe result.
+      expect(
+        selectRoutingRule(
+          const [legacyRule],
+          locality: 'Model Town, Lahore',
+          category: 'Pothole',
+        ),
+        isNull,
+      );
+      final doc = buildReportDocument(
+        citizenId: 'citizen-1',
+        citizenName: 'Mahad Akbar',
+        category: 'Pothole',
+        locality: '  Model   Town ,  12  Main   Boulevard , Lahore ',
+        description: '',
+        source: 'photo',
+        now: DateTime(2026, 12, 22),
+      );
+      // Stored first segment is single-spaced, so the Firestore
+      // trim+lower key equals normalizeLocality(stored).
+      expect(doc['locality'], 'Model Town, 12 Main Boulevard, Lahore');
+    },
+  );
 
-  test('200-char limit: trailing segments drop, area segment survives',
-      () {
+  test('200-char limit: trailing segments drop, area segment survives', () {
     final area = 'A' * 50;
     final doc = buildReportDocument(
       citizenId: 'citizen-1',

@@ -214,11 +214,12 @@ void _idempotentCreateTests() {
   Map<String, dynamic> doc({
     String citizenId = 'citizen-1',
     String category = 'Pothole',
+    String locality = 'Johar Town, Lahore',
   }) => buildReportDocument(
     citizenId: citizenId,
     citizenName: 'Citizen One',
     category: category,
-    locality: 'Johar Town, Lahore',
+    locality: locality,
     description: '',
     source: 'photo',
     now: DateTime(2026, 12, 21),
@@ -256,6 +257,141 @@ void _idempotentCreateTests() {
       );
       expect(writes, 0);
       expect(existing['status'], 'assigned');
+    },
+  );
+
+  test(
+    'lost-ack replay: pre-T25 raw stored locality matches canonical doc',
+    () async {
+      // First write (pre-canonicalization) stored the raw queued
+      // locality; the replay document canonicalizes the same input.
+      final existing = doc(locality: 'Johar Town, Lahore')
+        ..['locality'] = '  Johar   Town ,  Lahore ';
+      var writes = 0;
+      await runIdempotentCreate(
+        readExisting: () async => existing,
+        write: () => writes++,
+        document: doc(locality: '  Johar   Town ,  Lahore '),
+      );
+      expect(writes, 0);
+      // Street-first raw order is preserved by canonicalization, so
+      // a pre-T25 street-first stored locality also replays clean.
+      final streetFirst = doc(locality: 'Johar Town, Lahore')
+        ..['locality'] = '12  Main   Boulevard , Johar  Town , Lahore';
+      await runIdempotentCreate(
+        readExisting: () async => streetFirst,
+        write: () => writes++,
+        document: doc(locality: '12  Main   Boulevard , Johar  Town , Lahore'),
+      );
+      expect(writes, 0);
+    },
+  );
+
+  test(
+    'old-id replay: legacy-promoted stored locality matches narrowly',
+    () async {
+      // First write (pre-fix) promoted ", Sahiwal" and stored
+      // "Sahiwal"; the replay document canonicalizes to ''.
+      // Same stable id + exact other payload: succeed, no write.
+      final existing = doc(locality: 'Sahiwal');
+      var writes = 0;
+      await runIdempotentCreate(
+        readExisting: () async => existing,
+        write: () => writes++,
+        document: doc(locality: ', Sahiwal'),
+        rawLocality: ', Sahiwal',
+      );
+      expect(writes, 0);
+      // A different stored area is still a terminal collision.
+      final other = doc(locality: 'Model Town');
+      await expectLater(
+        runIdempotentCreate(
+          readExisting: () async => other,
+          write: () => writes++,
+          document: doc(locality: ', Sahiwal'),
+          rawLocality: ', Sahiwal',
+        ),
+        throwsA(
+          isA<ReportException>().having((e) => e.terminal, 'terminal', isTrue),
+        ),
+      );
+      expect(writes, 0);
+    },
+  );
+
+  test(
+    'both-empty canonical replay never false-acks a different raw',
+    () async {
+      // Stored old raw leading-empty locality; only the exact same
+      // raw may replay. A different leading-empty raw (or blank)
+      // canonicalizes to '' too but is a terminal collision.
+      final existing = doc()..['locality'] = ', Sahiwal';
+      var writes = 0;
+      await runIdempotentCreate(
+        readExisting: () async => existing,
+        write: () => writes++,
+        document: doc(locality: ', Sahiwal'),
+        rawLocality: ', Sahiwal',
+      );
+      expect(writes, 0);
+      for (final raw in [', Lahore', '']) {
+        await expectLater(
+          runIdempotentCreate(
+            readExisting: () async => existing,
+            write: () => writes++,
+            document: doc(locality: raw),
+            rawLocality: raw,
+          ),
+          throwsA(
+            isA<ReportException>().having(
+              (e) => e.terminal,
+              'terminal',
+              isTrue,
+            ),
+          ),
+        );
+      }
+      expect(writes, 0);
+      expect(existing['locality'], ', Sahiwal');
+    },
+  );
+
+  test(
+    'leading-empty locality with no existing doc terminally rejects',
+    () async {
+      var writes = 0;
+      await expectLater(
+        runIdempotentCreate(
+          readExisting: () async => null,
+          write: () => writes++,
+          document: doc(locality: ', Sahiwal'),
+          rawLocality: ', Sahiwal',
+        ),
+        throwsA(
+          isA<ReportException>().having((e) => e.terminal, 'terminal', isTrue),
+        ),
+      );
+      expect(writes, 0);
+    },
+  );
+
+  test(
+    'replay with genuinely different locality is terminal, no overwrite',
+    () async {
+      final existing = doc(locality: 'Johar Town, Lahore');
+      var writes = 0;
+      await expectLater(
+        runIdempotentCreate(
+          readExisting: () async => existing,
+          write: () => writes++,
+          document: doc(locality: 'Model Town, Lahore'),
+        ),
+        throwsA(
+          isA<ReportException>().having((e) => e.terminal, 'terminal', isTrue),
+        ),
+      );
+      expect(writes, 0);
+      expect(existing['locality'], 'Johar Town, Lahore');
     },
   );
 
@@ -407,52 +543,55 @@ void _idempotentCreateTests() {
     if (reviewed != null) 'reviewed': reviewed,
   };
 
-  test('legacy unreviewed dashcam pending is quarantined, not flushed',
-      () async {
-    final dir = await Directory.systemTemp.createTemp('fixly_held_');
-    addTearDown(() => dir.delete(recursive: true));
-    SharedPreferences.setMockInitialValues({
-      'fixly_pending_reports_v1': jsonEncode([
-        legacyJson(id: 'legacy-dash', source: 'dashcam'),
-        legacyJson(id: 'legacy-photo', source: 'photo'),
-      ]),
-    });
-    final prefs = await SharedPreferences.getInstance();
-    final store = LocalStore.forTest(prefs: prefs, evidenceDir: dir);
-    await store.initialize();
-    expect(store.heldReports.map((r) => r.id), ['legacy-dash']);
-    expect(store.pendingReports.map((r) => r.id), ['legacy-photo']);
-    final reports = _FakeReports();
-    await store.flushPending(reports, citizenId: 'citizen-1', force: true);
-    expect(reports.createdIds, ['legacy-photo']);
-    expect(store.heldCount.value, 1);
-  });
+  test(
+    'legacy unreviewed dashcam pending is quarantined, not flushed',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('fixly_held_');
+      addTearDown(() => dir.delete(recursive: true));
+      SharedPreferences.setMockInitialValues({
+        'fixly_pending_reports_v1': jsonEncode([
+          legacyJson(id: 'legacy-dash', source: 'dashcam'),
+          legacyJson(id: 'legacy-photo', source: 'photo'),
+        ]),
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final store = LocalStore.forTest(prefs: prefs, evidenceDir: dir);
+      await store.initialize();
+      expect(store.heldReports.map((r) => r.id), ['legacy-dash']);
+      expect(store.pendingReports.map((r) => r.id), ['legacy-photo']);
+      final reports = _FakeReports();
+      await store.flushPending(reports, citizenId: 'citizen-1', force: true);
+      expect(reports.createdIds, ['legacy-photo']);
+      expect(store.heldCount.value, 1);
+    },
+  );
 
-  test('reviewed held draft recovers into outbox on restart, same id',
-      () async {
-    final dir = await Directory.systemTemp.createTemp('fixly_held_');
-    addTearDown(() => dir.delete(recursive: true));
-    SharedPreferences.setMockInitialValues({
-      'fixly_held_dashcam_drafts_v1': jsonEncode([
-        legacyJson(id: 'approved-1', source: 'dashcam', reviewed: true),
-        legacyJson(id: 'held-3', source: 'dashcam', reviewed: false),
-      ]),
-    });
-    final prefs = await SharedPreferences.getInstance();
-    final store = LocalStore.forTest(prefs: prefs, evidenceDir: dir);
-    await store.initialize();
-    expect(store.pendingReports.map((r) => r.id), ['approved-1']);
-    expect(store.pendingReports.single.citizenId, 'citizen-1');
-    expect(store.heldReports.map((r) => r.id), ['held-3']);
-    // Idempotent: a second restart does not duplicate.
-    final reopened = LocalStore.forTest(prefs: prefs, evidenceDir: dir);
-    await reopened.initialize();
-    expect(reopened.pendingReports.map((r) => r.id), ['approved-1']);
-    expect(reopened.heldReports.map((r) => r.id), ['held-3']);
-  });
+  test(
+    'reviewed held draft recovers into outbox on restart, same id',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('fixly_held_');
+      addTearDown(() => dir.delete(recursive: true));
+      SharedPreferences.setMockInitialValues({
+        'fixly_held_dashcam_drafts_v1': jsonEncode([
+          legacyJson(id: 'approved-1', source: 'dashcam', reviewed: true),
+          legacyJson(id: 'held-3', source: 'dashcam', reviewed: false),
+        ]),
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final store = LocalStore.forTest(prefs: prefs, evidenceDir: dir);
+      await store.initialize();
+      expect(store.pendingReports.map((r) => r.id), ['approved-1']);
+      expect(store.pendingReports.single.citizenId, 'citizen-1');
+      expect(store.heldReports.map((r) => r.id), ['held-3']);
+      // Idempotent: a second restart does not duplicate.
+      final reopened = LocalStore.forTest(prefs: prefs, evidenceDir: dir);
+      await reopened.initialize();
+      expect(reopened.pendingReports.map((r) => r.id), ['approved-1']);
+      expect(reopened.heldReports.map((r) => r.id), ['held-3']);
+    },
+  );
 
-  test('persistence failure on reviewed transition keeps draft held',
-      () async {
+  test('persistence failure on reviewed transition keeps draft held', () async {
     final dir = await Directory.systemTemp.createTemp('fixly_held_');
     addTearDown(() => dir.delete(recursive: true));
     SharedPreferences.setMockInitialValues({});
