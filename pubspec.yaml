@@ -43,4 +43,11 @@ flutter:
   assets:
     # Downloaded from the model-v1 GitHub release (see README);
     # the binary is gitignored and never committed.
-    - assets/models/fixly_merged.tflite
+    - model-candidate/part1.b64
+    - model-candidate/part2.b64
+    - model-candidate/part3.b64
+    - model-candidate/part4.b64
+    - model-candidate/part5.b64
+    - model-candidate/part6.b64
+    - model-candidate/part7.b64
+    - model-candidate/part8.b64

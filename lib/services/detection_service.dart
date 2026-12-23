@@ -1,3 +1,4 @@
+import 'dart:convert' show base64Decode;
 import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -312,8 +313,18 @@ class DetectionService {
   }
 
   Future<bool> _load() async {
+    final Uint8List modelBytes;
     try {
-      await rootBundle.load(modelAsset);
+      // TEST BUILD (garbage candidate): model ships as two base64
+      // asset parts and is decoded at load; bytes are candidate
+      // sha256 229c0927...d7e9. Not a release build.
+      final encoded = StringBuffer();
+      for (var i = 1; i <= 8; i++) {
+        encoded.write(
+          await rootBundle.loadString('model-candidate/part$i.b64'),
+        );
+      }
+      modelBytes = base64Decode(encoded.toString());
     } catch (e) {
       _loadError = 'Detection model unavailable: $e';
       _loading = null;
@@ -364,7 +375,7 @@ class DetectionService {
         delegate = makeDelegate();
         final options = makeOptions();
         if (delegate != null) options.addDelegate(delegate);
-        interpreter = await Interpreter.fromAsset(modelAsset, options: options);
+        interpreter = Interpreter.fromBuffer(modelBytes, options: options);
         final inputShape = interpreter.getInputTensor(0).shape;
         if (inputShape.toString() != '[1, 3, 640, 640]') {
           throw StateError('Unexpected model input shape: $inputShape');

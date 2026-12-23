@@ -14,7 +14,7 @@ import {
 import type { LiveReport } from '../reports';
 import {
   CATEGORY_DEPARTMENTS, REPORT_CATEGORIES, ROUTING_PRIORITIES,
-  addRoutingRule, friendlyRoutingError, normalizeLocality,
+  addRoutingRule, canonicalLocality, friendlyRoutingError, normalizeLocality,
   setRoutingRuleActive, subscribeRoutingRules,
 } from '../routing';
 import type { RoutingPriority, RoutingRule } from '../routing';
@@ -650,9 +650,18 @@ export function LocalityRouting() {
   const submit = async () => {
     setFormError(null);
     setSuccess(null);
-    const name = locality.trim();
+    // Canonicalize once: validate, duplicate-check and write all
+    // use the same canonical area. Leading-empty (", Sahiwal")
+    // canonicalizes to '' and is explicit-rejected -- the next
+    // segment must not become the rule area.
+    const name = canonicalLocality(locality);
     if (!name) {
-      setFormError('Enter a locality for this rule.');
+      setFormError(
+        locality.trim()
+          ? 'Enter the area first in the locality '
+            + '(for example "Model Town"), not a leading comma.'
+          : 'Enter a locality for this rule.',
+      );
       return;
     }
     const duplicate = activeRules.some((r) =>
