@@ -10,6 +10,7 @@ class GeoFix {
     this.capturedAt,
     this.isMocked = false,
     this.reverseLocality,
+    this.exactAddress,
   });
 
   final double latitude;
@@ -24,6 +25,10 @@ class GeoFix {
 
   /// Reverse-geocoded locality for this fix, when available.
   final String? reverseLocality;
+
+  /// Exact street address (subThoroughfare + thoroughfare + area)
+  /// so a field worker can find the precise place, when available.
+  final String? exactAddress;
 
   bool isStaleAt(DateTime now) =>
       capturedAt == null ||
@@ -74,6 +79,12 @@ abstract class LocationService {
   /// Reverse-geocoded locality for one coordinate pair, or null
   /// when the geocoder has no answer / is offline. Never throws.
   Future<String?> reverseLocality(double latitude, double longitude);
+
+  /// Exact street address for one coordinate pair. Default falls
+  /// back to the locality; the real service overrides with
+  /// thoroughfare-level detail.
+  Future<String?> reverseAddress(double latitude, double longitude) =>
+      reverseLocality(latitude, longitude);
 }
 
 /// Real implementation backed by the geolocator plugin.
@@ -147,6 +158,43 @@ class GeolocatorLocationService implements LocationService {
   }
 
   @override
+  Future<String?> reverseAddress(double latitude, double longitude) async {
+    try {
+      final marks = await geo
+          .placemarkFromCoordinates(latitude, longitude)
+          .timeout(geocodeTimeLimit);
+      if (marks.isEmpty) return null;
+      final m = marks.first;
+      final placemarkAddress = exactAddressFromPlacemarkFields(
+        name: m.name,
+        subThoroughfare: m.subThoroughfare,
+        thoroughfare: m.thoroughfare,
+        subLocality: m.subLocality,
+        locality: m.locality,
+        subAdministrativeArea: m.subAdministrativeArea,
+        administrativeArea: m.administrativeArea,
+        postalCode: m.postalCode,
+      );
+      final streetKnown =
+          (m.thoroughfare?.trim().isNotEmpty ?? false) ||
+          (m.subThoroughfare?.trim().isNotEmpty ?? false);
+      if (streetKnown) return placemarkAddress;
+      // No external geocoder fallback: when the platform placemark
+      // knows an area but no street, append the exact GPS pin after
+      // that area. If it knows no area either, return null rather
+      // than inventing a street-first/GPS-first routing locality;
+      // coordinates are stored separately for the worker map pin.
+      return exactAddressWithGpsPinFallback(
+        placemarkAddress: placemarkAddress,
+        latitude: latitude,
+        longitude: longitude,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
   Future<GeoFix?> currentFix() async {
     try {
       if (!await Geolocator.isLocationServiceEnabled()) return null;
@@ -165,6 +213,7 @@ class GeolocatorLocationService implements LocationService {
         ),
       );
       String? reverseLocality;
+      String? exactAddress;
       try {
         final marks = await geo
             .placemarkFromCoordinates(position.latitude, position.longitude)
@@ -178,6 +227,26 @@ class GeolocatorLocationService implements LocationService {
             subAdministrativeArea: m.subAdministrativeArea,
             administrativeArea: m.administrativeArea,
           );
+          exactAddress = exactAddressFromPlacemarkFields(
+            name: m.name,
+            subThoroughfare: m.subThoroughfare,
+            thoroughfare: m.thoroughfare,
+            subLocality: m.subLocality,
+            locality: m.locality,
+            subAdministrativeArea: m.subAdministrativeArea,
+            administrativeArea: m.administrativeArea,
+            postalCode: m.postalCode,
+          );
+          final streetKnown =
+              (m.thoroughfare?.trim().isNotEmpty ?? false) ||
+              (m.subThoroughfare?.trim().isNotEmpty ?? false);
+          if (!streetKnown) {
+            exactAddress = exactAddressWithGpsPinFallback(
+              placemarkAddress: exactAddress,
+              latitude: position.latitude,
+              longitude: position.longitude,
+            );
+          }
         }
       } catch (_) {
         // Geocoder unavailable/offline: locality stays citizen text.
@@ -189,6 +258,7 @@ class GeolocatorLocationService implements LocationService {
         capturedAt: position.timestamp,
         isMocked: position.isMocked,
         reverseLocality: reverseLocality,
+        exactAddress: exactAddress,
       );
     } catch (_) {
       // Timeout, plugin error, permission race: report goes out
@@ -226,6 +296,74 @@ String? localityFromPlacemarkFields({
   return parts.isEmpty ? null : parts.join(', ');
 }
 
+/// Exact street address from placemark fields, AREA FIRST
+/// (T-25 Q1=A): area, then house/street number (subThoroughfare)
+/// + street (thoroughfare), then city, so a worker can find the
+/// precise place and the stored locality stays Firestore-rules
+/// compatible (validRouting matches the first comma segment
+/// only). Blank/duplicate fields are dropped. The placemark
+/// [name] is used only when it adds detail beyond the street
+/// (Android often repeats the street or a plus-code there).
+String? exactAddressFromPlacemarkFields({
+  String? name,
+  String? subThoroughfare,
+  String? thoroughfare,
+  String? subLocality,
+  String? locality,
+  String? subAdministrativeArea,
+  String? administrativeArea,
+  String? postalCode,
+}) {
+  bool blank(String? v) => v == null || v.trim().isEmpty;
+  final street = [
+    if (!blank(subThoroughfare)) subThoroughfare!.trim(),
+    if (!blank(thoroughfare)) thoroughfare!.trim(),
+  ].join(' ');
+  // Area first even when subLocality is blank: fall through
+  // locality -> subAdministrativeArea -> administrativeArea for
+  // the routing segment, street detail follows for the worker.
+  final area = [
+    subLocality,
+    locality,
+    subAdministrativeArea,
+    administrativeArea,
+  ].where((e) => !blank(e)).map((e) => e!.trim()).firstOrNull;
+  final parts = <String>[
+    if (area != null) area,
+    if (street.isNotEmpty) street,
+    if (street.isEmpty && !blank(name)) name!.trim(),
+    if (!blank(locality)) locality!.trim(),
+    if (blank(locality) && !blank(subAdministrativeArea))
+      subAdministrativeArea!.trim(),
+    if (blank(locality) && !blank(administrativeArea))
+      administrativeArea!.trim(),
+    if (!blank(postalCode)) postalCode!.trim(),
+  ];
+  final seen = <String>{};
+  final deduped = parts.where((e) => seen.add(e.toLowerCase())).toList();
+  return deduped.isEmpty ? null : deduped.join(', ');
+}
+
+/// Area-first exact address when the platform placemark knows an
+/// area but no street: append the exact GPS pin segment so the
+/// assigned worker can find the precise place. The first comma
+/// segment stays the area (Firestore routing rule). A missing
+/// placemark address stays null: coordinates are stored separately
+/// and must not become a GPS-first locality.
+String? exactAddressWithGpsPinFallback({
+  required String? placemarkAddress,
+  required double latitude,
+  required double longitude,
+}) {
+  final base = placemarkAddress?.trim() ?? '';
+  if (base.isEmpty) return null;
+  final pin =
+      'GPS pin ${latitude.toStringAsFixed(5)} '
+      '${longitude.toStringAsFixed(5)}';
+  if (base.toLowerCase().contains(pin.toLowerCase())) return base;
+  return '$base, $pin';
+}
+
 /// Locality used for routing + its trust state.
 ///
 /// Gallery photos: current GPS is submission-time, not capture-time,
@@ -241,7 +379,9 @@ String? localityFromPlacemarkFields({
 }) {
   if (!fromGallery && fix != null && fix.verifiedAt(now)) {
     return (
-      locality: fix.reverseLocality!.trim(),
+      locality: (fix.exactAddress?.trim().isNotEmpty ?? false)
+          ? fix.exactAddress!.trim()
+          : fix.reverseLocality!.trim(),
       verified: true,
       source: 'gps-reverse-geocode',
     );
@@ -260,7 +400,9 @@ String? localityFromPlacemarkFields({
   // the citizen cleared the auto-filled box). Flagged unverified;
   // source stays citizen-text/gallery-manual because rules only
   // allow gps-reverse-geocode when verified.
-  final reverse = fix?.reverseLocality?.trim() ?? '';
+  final reverse = (fix?.exactAddress?.trim().isNotEmpty ?? false)
+      ? fix!.exactAddress!.trim()
+      : fix?.reverseLocality?.trim() ?? '';
   return (
     locality: reverse,
     verified: false,

@@ -12,15 +12,35 @@ import '../../widgets/fixly_widgets.dart';
 
 export '../../models/capture.dart' show CaptureSource, CapturedImage;
 
+/// Camera permission denied. [permanentlyDenied] means Android
+/// will not show the request popup again, so retrying is futile
+/// and the only path is the app-settings page. Extends
+/// [StateError] so existing callers showing `e.message` keep
+/// working unchanged.
+class CameraPermissionDeniedError extends StateError {
+  CameraPermissionDeniedError({required this.permanentlyDenied})
+    : super(
+        permanentlyDenied
+            ? 'Camera permission is permanently denied. '
+                  'Enable it in Android settings to use the camera.'
+            : 'Camera permission is required. '
+                  'You can enable it in Android settings.',
+      );
+
+  final bool permanentlyDenied;
+}
+
 /// Opens the rear camera at medium resolution. Throws when permission
 /// is denied or no camera exists; callers show the error state.
 /// Shared by the photo camera page and the dashcam session.
 Future<CameraController> openRearCamera() async {
   var permission = await Permission.camera.status;
-  if (!permission.isGranted) permission = await Permission.camera.request();
+  if (!permission.isGranted && !permission.isPermanentlyDenied) {
+    permission = await Permission.camera.request();
+  }
   if (!permission.isGranted) {
-    throw StateError(
-      'Camera permission is required. You can enable it in Android settings.',
+    throw CameraPermissionDeniedError(
+      permanentlyDenied: permission.isPermanentlyDenied,
     );
   }
   final devices = await availableCameras();
@@ -108,20 +128,13 @@ class _LiveCameraPreviewState extends State<LiveCameraPreview>
   Widget build(BuildContext context) {
     final camera = _controller;
     if (camera != null && camera.value.isInitialized) {
+      // Plain AspectRatio preview like CameraPage; the old
+      // FittedBox wrapper rendered black on Mahad's iQOO.
       return ClipRRect(
         borderRadius: BorderRadius.circular(24),
-        child: SizedBox(
-          height: widget.height,
-          width: double.infinity,
-          child: FittedBox(
-            fit: BoxFit.cover,
-            clipBehavior: Clip.hardEdge,
-            child: SizedBox(
-              width: camera.value.previewSize?.height ?? 720,
-              height: camera.value.previewSize?.width ?? 1280,
-              child: CameraPreview(camera),
-            ),
-          ),
+        child: AspectRatio(
+          aspectRatio: 1 / camera.value.aspectRatio,
+          child: CameraPreview(camera),
         ),
       );
     }

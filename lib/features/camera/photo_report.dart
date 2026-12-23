@@ -265,7 +265,10 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
           // GPS fix so the citizen does not have to type it. Only
           // when the box is still empty: never overwrite text the
           // citizen already entered. The value stays editable.
-          final reverse = fix?.reverseLocality?.trim();
+          final reverse =
+              (fix?.exactAddress?.trim().isNotEmpty ?? false)
+              ? fix!.exactAddress!.trim()
+              : fix?.reverseLocality?.trim();
           if (reverse != null &&
               reverse.isNotEmpty &&
               _localityController.text.trim().isEmpty) {
@@ -300,11 +303,15 @@ class _PhotoAiReviewScreenState extends State<PhotoAiReviewScreen> {
       now: now,
     );
     final locality = resolved.locality;
-    if (locality.isEmpty) {
+    // Explicit-reject a blank or leading-empty area segment
+    // (", Sahiwal"): the next segment must not be promoted to
+    // the routing area. canonicalLocality returns '' for both.
+    if (canonicalLocality(locality).isEmpty) {
       setState(
         () => _error =
-            'Enter the locality so the department '
-            'can find this issue.',
+            'Enter the area first in the locality '
+            '(for example "Model Town, Lahore") so the '
+            'department can find this issue.',
       );
       return;
     }

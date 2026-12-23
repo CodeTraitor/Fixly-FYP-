@@ -154,4 +154,91 @@ void main() {
       );
     });
   });
+
+  group('exact street address', () {
+    test('area first, then subThoroughfare + thoroughfare, then city', () {
+      expect(
+        exactAddressFromPlacemarkFields(
+          subThoroughfare: '12',
+          thoroughfare: 'Main Boulevard',
+          subLocality: 'Model Town',
+          locality: 'Lahore',
+          postalCode: '54700',
+        ),
+        'Model Town, 12 Main Boulevard, Lahore, 54700',
+      );
+    });
+    test('blank street falls back to name, duplicates dropped', () {
+      expect(
+        exactAddressFromPlacemarkFields(
+          name: 'Main Boulevard',
+          subThoroughfare: ' ',
+          thoroughfare: '',
+          subLocality: 'Model Town',
+          locality: 'Model Town',
+        ),
+        'Model Town, Main Boulevard',
+      );
+      expect(exactAddressFromPlacemarkFields(), isNull);
+    });
+    test('blank subLocality still puts city area before street', () {
+      expect(
+        exactAddressFromPlacemarkFields(
+          subThoroughfare: '10',
+          thoroughfare: 'Street 10',
+          subLocality: '  ',
+          locality: 'Sahiwal',
+          subAdministrativeArea: 'Sahiwal District',
+        ),
+        'Sahiwal, 10 Street 10',
+      );
+    });
+    test('verified fix locality is exact address', () {
+      final r = resolveLocality(
+        citizenLocality: '',
+        fix: GeoFix(
+          latitude: 31.48,
+          longitude: 74.32,
+          accuracyM: 8,
+          capturedAt: now,
+          reverseLocality: 'Model Town, Lahore',
+          exactAddress: 'Model Town, 12 Main Boulevard, Lahore',
+        ),
+        fromGallery: false,
+        now: now,
+      );
+      expect(r.locality, 'Model Town, 12 Main Boulevard, Lahore');
+      expect(r.verified, isTrue);
+    });
+  });
+  group('GPS pin fallback (Sahiwal field evidence)', () {
+    test('known area without street appends exact GPS pin', () {
+      expect(
+        exactAddressWithGpsPinFallback(
+          placemarkAddress: 'Kot Khadim Ali Shah, Sahiwal',
+          latitude: 30.6852,
+          longitude: 73.1053,
+        ),
+        'Kot Khadim Ali Shah, Sahiwal, GPS pin 30.68520 73.10530',
+      );
+    });
+    test('missing placemark stays null, never GPS-first locality', () {
+      expect(
+        exactAddressWithGpsPinFallback(
+          placemarkAddress: null,
+          latitude: 30.6852,
+          longitude: 73.1053,
+        ),
+        isNull,
+      );
+      expect(
+        exactAddressWithGpsPinFallback(
+          placemarkAddress: '   ',
+          latitude: 30.6852,
+          longitude: 73.1053,
+        ),
+        isNull,
+      );
+    });
+  });
 }

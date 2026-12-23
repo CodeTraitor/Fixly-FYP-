@@ -9,9 +9,9 @@ import { auth, db } from './firebase';
 //
 // Data model:
 //   reports/{id} { citizenId, citizenName, category, department, locality,
-//     description, source, status, severity, assignedEmployeeId,
-//     assignedEmployeeName, createdAt, updatedAt,
-//     history: [{ status, at, by, byUid, note }], photoUrl }
+//     latitude, longitude, description, source, status, severity,
+//     assignedEmployeeId, assignedEmployeeName, createdAt, updatedAt,
+//     history: [{ status, at, by, byUid, note }], photoUrl, photoHash }
 //
 // Rules (../../firebase/firestore.rules): staff read/update reports in their
 // own department, admins read/update all, staff may list users in their
@@ -65,9 +65,16 @@ export interface LiveReport {
   category: string;
   department: string;
   locality: string;
+  latitude: number | null;
+  longitude: number | null;
   description: string;
   source: string;
   status: ReportStatus | string;
+  /**
+   * Parsed for forward compatibility only: the rules pin severity
+   * null at create and exclude it from updates, so no writer can set
+   * it yet and the UI must not display it as if it were live data.
+   */
   severity: number | string | null;
   assignedEmployeeId: string | null;
   assignedEmployeeName: string | null;
@@ -75,6 +82,12 @@ export interface LiveReport {
   updatedAt: Date | null;
   history: ReportHistoryEntry[];
   photoUrl: string | null;
+  /**
+   * SHA-256 of the report photo recorded at create. Photo storage is
+   * not connected yet (rules pin photoUrl null), so the image itself
+   * cannot be shown — the hash is displayed honestly instead.
+   */
+  photoHash: string | null;
   /**
    * Duplicate reports absorbed into this one by deduplication.
    * The mobile app does not write this yet (dedup is a later chunk),
@@ -89,6 +102,8 @@ export interface DepartmentEmployee {
   name: string;
   email: string;
   department: string;
+  /** Rules' validAssignment requires an active employee; absent = active. */
+  status: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -102,6 +117,13 @@ function asString(value: unknown): string {
 
 function asNullableString(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
+}
+
+/** Coordinate within range, else null (never invent a position). */
+function asCoordinate(value: unknown, min: number, max: number): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
+    ? value
+    : null;
 }
 
 /** Firestore Timestamp | Date | epoch ms | ISO string | {seconds} -> Date. */
@@ -152,6 +174,8 @@ export function parseReport(id: string, data: Record<string, unknown>): LiveRepo
     category: asString(data.category),
     department: asString(data.department),
     locality: asString(data.locality),
+    latitude: asCoordinate(data.latitude, -90, 90),
+    longitude: asCoordinate(data.longitude, -180, 180),
     description: asString(data.description),
     source: asString(data.source),
     status: asString(data.status) || 'submitted',
@@ -162,6 +186,7 @@ export function parseReport(id: string, data: Record<string, unknown>): LiveRepo
     updatedAt: toDate(data.updatedAt),
     history: parseHistory(data.history),
     photoUrl: asNullableString(data.photoUrl),
+    photoHash: asNullableString(data.photoHash),
     mergedCount: typeof data.mergedCount === 'number' && data.mergedCount > 0
       ? Math.floor(data.mergedCount)
       : 0,
@@ -337,6 +362,7 @@ export function subscribeDepartmentEmployees(
           name: asString(data.name),
           email: asString(data.email),
           department: asString(data.department),
+          status: asString(data.status) || 'active',
         };
       });
       employees.sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email));
@@ -451,7 +477,22 @@ export async function assignReport(
   employee: DepartmentEmployee,
   officerName: string,
 ): Promise<void> {
-  const employeeName = employee.name || employee.email;
+  // Rules' validAssignment stores the employee's exact profile name;
+  // an email fallback would permission-deny, so refuse honestly here.
+  if (!employee.name) {
+    throw new Error(
+      'This employee profile has no name, and assignment must store the '
+      + 'exact profile name. Ask the administrator to set the name in '
+      + 'Staff & access first.',
+    );
+  }
+  if (employee.status !== 'active') {
+    throw new Error(
+      'This employee account is not active, so it cannot be assigned '
+      + 'reports. Ask the administrator to re-enable it in Staff & access.',
+    );
+  }
+  const employeeName = employee.name;
   await updateDoc(doc(db, 'reports', reportId), {
     status: 'assigned',
     assignedEmployeeId: employee.uid,
@@ -494,8 +535,40 @@ export async function rejectReport(
 }
 
 /**
- * Record an admin escalation on a report: appends a history entry with
- * the report's current status (status itself is unchanged) so the
+ * Status an admin escalation may legally move a report to, mirroring
+ * the rules' validTransition (no same-status transition exists, so a
+ * history-only escalation write would permission-deny):
+ * - awaiting_verification -> reopened (sent back to the officer queue)
+ * - submitted/assigned/in_progress/reopened with an assignee ->
+ *   assigned (returned to the assigned queue; validAssignment still
+ *   requires the stored assignee to be an active department employee)
+ * Anything else has no legal escalation transition; `reason` says why
+ * so the UI can explain instead of firing a doomed write.
+ */
+export function escalationTarget(
+  report: LiveReport,
+): { status: ReportStatus } | { status: null; reason: string } {
+  if (report.status === 'awaiting_verification') return { status: 'reopened' };
+  if (report.status === 'verified') {
+    return { status: null, reason: 'This report is verified and closed, so it cannot be escalated.' };
+  }
+  if (
+    report.assignedEmployeeId
+    && ['submitted', 'assigned', 'in_progress', 'reopened'].includes(report.status)
+  ) {
+    return { status: 'assigned' };
+  }
+  return {
+    status: null,
+    reason: 'This report has no field employee yet. Assign one first — '
+      + 'the security rules allow no escalation transition from an '
+      + 'unassigned report.',
+  };
+}
+
+/**
+ * Record an admin escalation: moves the report to its legal escalation
+ * status (see escalationTarget) with a history entry, so the
  * department sees the escalation in the report timeline.
  */
 export async function escalateReport(
@@ -503,11 +576,14 @@ export async function escalateReport(
   adminName: string,
   note: string,
 ): Promise<void> {
+  const target = escalationTarget(report);
+  if (target.status === null) throw new Error(target.reason);
   const text = note.trim();
   await updateDoc(doc(db, 'reports', report.id), {
+    status: target.status,
     updatedAt: serverTimestamp(),
     history: arrayUnion(historyEntry(
-      report.status as ReportStatus,
+      target.status,
       adminName,
       text
         ? `Escalated to department officer: ${text}`

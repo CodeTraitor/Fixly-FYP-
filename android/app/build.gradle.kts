@@ -18,11 +18,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_11
     }
 
-    // Kotlin 2.4 removed kotlinOptions.jvmTarget; use compilerOptions.
-    kotlin {
-        compilerOptions {
-            jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11
-        }
+    kotlinOptions {
+        jvmTarget = JavaVersion.VERSION_11.toString()
     }
 
     defaultConfig {

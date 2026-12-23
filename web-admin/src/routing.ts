@@ -51,13 +51,28 @@ function asString(value: unknown): string {
 }
 
 /**
- * Locality comparison key: trimmed, single-spaced, lower-cased, and
- * only the part before the first comma — so a citizen typing
- * "Model Town, Lahore" matches a rule for "Model Town". The mobile
- * app and the Firestore rules apply the same rule.
+ * Locality comparison key (T-25 successor Q1=A area-first): ONLY
+ * the part before the first comma, trimmed and lower-cased, with
+ * internal whitespace preserved. This exactly matches Firestore
+ * split(',')[0].trim().lower(); canonicalLocality remains the
+ * writer for new single-spaced rules, while legacy double-space
+ * rules stay visibly distinct instead of appearing routable.
  */
 export function normalizeLocality(locality: string): string {
-  return locality.split(',')[0].trim().replace(/\s+/g, ' ').toLowerCase();
+  return locality.split(',')[0].trim().toLowerCase();
+}
+
+/**
+ * Stored routing-rule locality: first comma segment only (the
+ * area), trimmed, single-spaced, case preserved, capped at the
+ * rules limit of 200 chars. A leading-empty locality
+ * (", Sahiwal") canonicalizes to '' -- the second segment is
+ * never promoted to the area -- and callers must explicit-reject
+ * it (Admin form + addRoutingRule guard below), matching the
+ * Dart canonicalLocality and the Firestore rules deny.
+ */
+export function canonicalLocality(locality: string): string {
+  return locality.split(',')[0].trim().replace(/\s+/g, ' ').slice(0, 200).trim();
 }
 
 export function parseRoutingRule(
@@ -102,8 +117,17 @@ export interface NewRoutingRule {
 }
 
 export async function addRoutingRule(rule: NewRoutingRule): Promise<string> {
+  // Canonicalize once and explicit-reject a blank/leading-empty
+  // area instead of writing a rule Firestore would deny.
+  const locality = canonicalLocality(rule.locality);
+  if (!locality) {
+    throw new Error(
+      'Enter the area first in the locality '
+      + '(for example "Model Town"), not a leading comma.',
+    );
+  }
   const created = await addDoc(collection(db, 'routingRules'), {
-    locality: rule.locality.trim(),
+    locality,
     category: rule.category,
     department: rule.department,
     priority: rule.priority,
